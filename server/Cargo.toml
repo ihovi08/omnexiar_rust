@@ -1,0 +1,22 @@
+[package]
+name = "omnexiar-server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+axum-extra = { version = "0.10", features = ["cookie"] }
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bcrypt = "0.17"
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+rand = "0.8"
+tower-http = { version = "0.6", features = ["fs"] }
+subtle = "2"
+chrono-tz = "0.10"
+time = "0.3"

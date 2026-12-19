@@ -1,0 +1,17 @@
+[package]
+name = "omnexiar-web"
+version = "0.1.0"
+edition = "2021"
+
+# The Omnexiar web app in Rust (Leptos, compiled to WebAssembly). Same markup and classes as the Next.js app.
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+leptos_router = "0.8"
+gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+web-sys = { version = "0.3", features = ["ClipboardEvent", "DataTransfer", "DomRect", "DragEvent", "Element", "History", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "KeyboardEvent", "Location", "MouseEvent", "PointerEvent"] }
+wasm-bindgen = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
+js-sys = "0.3"
+console_error_panic_hook = "0.1"

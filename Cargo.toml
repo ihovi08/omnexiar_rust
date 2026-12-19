@@ -1,0 +1,11 @@
+# Omnexiar in Rust: `server` (axum + sqlx, same Postgres schema as the Prisma app) and `web` (Leptos, WebAssembly).
+[workspace]
+members = ["server", "web"]
+resolver = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+[profile.release.package.omnexiar-web]
+opt-level = "z"

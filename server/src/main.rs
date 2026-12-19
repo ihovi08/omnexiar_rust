@@ -1,0 +1,219 @@
+//! Omnexiar server in Rust. Reads and writes the same Postgres tables as the Prisma app, serves the
+//! Leptos web build, and answers the JSON API under /api.
+#![recursion_limit = "512"]
+mod approvals;
+mod auth;
+mod leave;
+mod automations;
+mod boards;
+mod planning;
+mod overview;
+mod notes;
+mod notes_inline;
+mod people;
+mod quickadd;
+mod reports;
+mod settings;
+mod shared;
+mod sheet;
+mod tasks;
+mod team;
+mod timeoff;
+mod times;
+mod util;
+
+use axum::{
+    extract::Request,
+    http::{header, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde_json::json;
+use sqlx::postgres::PgPoolOptions;
+use std::{net::SocketAddr, sync::Arc};
+use tower_http::services::{ServeDir, ServeFile};
+
+pub struct AppState {
+    pub db: sqlx::PgPool,
+    pub secret: Vec<u8>,
+    pub secure_cookie: bool,
+    pub logins: auth::LoginGuard,
+}
+pub type Shared = Arc<AppState>;
+
+/// Every API error is `{ "error": "<message people can read>" }` with a matching status.
+pub struct ApiError(pub StatusCode, pub String);
+impl ApiError {
+    pub fn bad(msg: impl Into<String>) -> Self { Self(StatusCode::BAD_REQUEST, msg.into()) }
+    pub fn not_found(msg: impl Into<String>) -> Self { Self(StatusCode::NOT_FOUND, msg.into()) }
+    pub fn forbidden(msg: impl Into<String>) -> Self { Self(StatusCode::FORBIDDEN, msg.into()) }
+}
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response { (self.0, Json(json!({ "error": self.1 }))).into_response() }
+}
+impl From<sqlx::Error> for ApiError {
+    fn from(e: sqlx::Error) -> Self {
+        eprintln!("database error: {e}");
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong. Please try again.".into())
+    }
+}
+pub type ApiResult<T> = Result<Json<T>, ApiError>;
+
+#[tokio::main]
+async fn main() {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is required");
+    let secret = std::env::var("SESSION_SECRET").expect("SESSION_SECRET is required (32+ random characters)");
+    assert!(secret.len() >= 32, "SESSION_SECRET must be at least 32 characters");
+    let db = PgPoolOptions::new().max_connections(10).connect(&url).await.expect("can't connect to Postgres");
+    let state: Shared = Arc::new(AppState {
+        db,
+        secret: secret.into_bytes(),
+        secure_cookie: std::env::var("COOKIE_SECURE").map(|v| v == "1").unwrap_or(false),
+        logins: auth::LoginGuard::default(),
+    });
+
+    let api = Router::new()
+        .route("/health", get(|| async { Json(json!({ "ok": true })) }))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/logout", post(auth::logout))
+        .route("/me", get(auth::me))
+        .route("/overview", get(overview::overview))
+        .route("/people", get(people::people))
+        .route("/people/{id}/role", post(people::set_role))
+        .route("/people/{id}/manager", post(people::set_manager))
+        .route("/people/{id}/title", post(people::set_title))
+        .route("/people/{id}/active", post(people::set_active))
+        .route("/people/{id}/reset-mfa", post(people::reset_mfa))
+        .route("/invites", post(people::create_invites))
+        .route("/invites/{id}/resend", post(people::resend_invite))
+        .route("/invites/{id}/revoke", post(people::revoke_invite))
+        .route("/notes/sidebar", get(notes::sidebar))
+        .route("/notes/home", get(notes::home))
+        .route("/notes/trash", get(notes::trash))
+        .route("/notes/updates", get(notes::updates))
+        .route("/notes/updates/seen", post(notes::updates_seen))
+        .route("/notes/search", get(notes::search))
+        .route("/notes/people", get(notes::candidates))
+        .route("/notes/import", post(notes::import))
+        .route("/notes/pages", post(notes::create_page))
+        .route("/notes/pages/{id}", get(notes::page))
+        .route("/notes/pages/{id}/move", post(notes::move_page))
+        .route("/notes/pages/{id}/move-targets", get(notes::move_targets))
+        .route("/notes/pages/{id}/duplicate", post(notes::duplicate_page))
+        .route("/notes/pages/{id}/trash", post(notes::trash_page))
+        .route("/notes/pages/{id}/restore", post(notes::restore_page))
+        .route("/notes/pages/{id}/delete", post(notes::delete_forever))
+        .route("/notes/pages/{id}/favorite", post(notes::favorite_page))
+        .route("/notes/spaces", post(notes::create_space))
+        .route("/notes/spaces/{id}", get(notes::space).post(notes::update_space))
+        .route("/notes/spaces/{id}/favorite", post(notes::favorite_space))
+        .route("/notes/spaces/{id}/member", post(notes::space_member))
+        .route("/notes/spaces/{id}/client-shared", post(notes::space_client_shared))
+        .route("/notes/spaces/{id}/client-access", post(notes::space_client_access))
+        .route("/projects", get(boards::list_projects).post(boards::create_project))
+        .route("/boards/{id}", get(boards::board_page))
+        .route("/boards/{id}/boards", post(boards::create_board))
+        .route("/boards/{id}/columns", post(boards::create_column))
+        .route("/columns/{id}/tasks", post(boards::create_task))
+        .route("/columns/{id}", post(boards::rename_column))
+        .route("/columns/{id}/delete", post(boards::delete_column))
+        .route("/tasks/{id}/move", post(boards::move_task))
+        .route("/tasks/{id}", get(tasks::detail).post(tasks::update))
+        .route("/tasks/{id}/fields/{field}", post(tasks::set_field))
+        .route("/tasks/{id}/checklist", post(tasks::add_check))
+        .route("/checklist/{id}", post(tasks::toggle_check))
+        .route("/checklist/{id}/delete", post(tasks::delete_check))
+        .route("/tasks/{id}/archive", post(tasks::archive))
+        .route("/tasks/{id}/unarchive", post(tasks::unarchive))
+        .route("/tasks/{id}/delete", post(tasks::delete))
+        .route("/boards/{id}/trash", get(tasks::trash_list))
+        .route("/trash/{id}/restore", post(tasks::restore))
+        .route("/tasks/{id}/comments", post(tasks::add_comment))
+        .route("/comments/{id}/resolve", post(tasks::resolve_comment))
+        .route("/comments/{id}/react", post(tasks::react))
+        .route("/tasks/{id}/timer/start", post(tasks::start_timer))
+        .route("/timer/stop", post(tasks::stop_timer))
+        // Times
+        .route("/times/tabs", get(times::tabs))
+        .route("/times/track", get(times::track))
+        .route("/times/calendar", get(times::calendar))
+        .route("/time/log", post(times::log_entry))
+        .route("/time/entries/{id}", post(times::update_entry))
+        .route("/time/bulk", post(times::bulk))
+        .route("/times/sheet", get(sheet::sheet))
+        .route("/times/approvals", get(approvals::approvals))
+        .route("/times/team", get(team::team))
+        .route("/times/planning", get(planning::planning))
+        .route("/time/book", post(planning::book))
+        .route("/times/reports", get(reports::report))
+        .route("/times/reports/saved", post(reports::save))
+        .route("/times/reports/saved/{id}/delete", post(reports::delete))
+        .route("/times/reports/saved/{id}/share", post(reports::share))
+        .route("/reports/export", get(reports::export))
+        .route("/times/timeoff", get(timeoff::view))
+        .route("/time/off", post(timeoff::request))
+        .route("/time/off/{id}/review", post(timeoff::review))
+        .route("/time/off/{id}/cancel", post(timeoff::cancel))
+        .route("/time/review", post(approvals::review))
+        .route("/time/manual", post(sheet::add_manual))
+        .route("/time/entries/{id}/delete", post(sheet::delete_entry))
+        .route("/time/entries/{id}/billable", post(sheet::set_billable))
+        .route("/time/day-total", post(sheet::day_total))
+        .route("/time/copy-last-week", post(sheet::copy_last_week))
+        .route("/time/submit", post(sheet::submit))
+        .route("/timesheets/{id}/reopen", post(sheet::reopen))
+        .route("/timesheet/export", get(sheet::export))
+        // Project settings
+        .route("/boards/{id}/settings", get(settings::overview))
+        .route("/boards/{id}/details", post(settings::update_details))
+        .route("/boards/{id}/milestones", post(settings::add_milestone))
+        .route("/milestones/{id}/delete", post(settings::delete_milestone))
+        .route("/boards/{id}/members", get(settings::members).post(settings::add_member))
+        .route("/boards/{id}/members/{user}", post(settings::set_member_role))
+        .route("/boards/{id}/members/{user}/delete", post(settings::remove_member))
+        .route("/boards/{id}/open", post(settings::open_to_everyone))
+        .route("/boards/{id}/fields", post(settings::save_field))
+        .route("/fields/{id}/delete", post(settings::delete_field))
+        .route("/boards/{id}/project-trash", get(settings::project_trash))
+        .route("/boards/{id}/archive", post(settings::set_archived))
+        .route("/boards/{id}/delete", post(settings::delete_board))
+        .route("/boards/{id}/template", post(settings::save_as_template))
+        .route("/boards/{id}/export", get(settings::export_csv))
+        .route("/boards/{id}/automations", get(settings::automations_page).post(settings::save_automation))
+        .route("/boards/{id}/automations/test", post(settings::test_automation))
+        .route("/automations/{id}/enabled", post(settings::set_automation_enabled))
+        .route("/automations/{id}/delete", post(settings::delete_automation))
+        .fallback(|| async { ApiError::not_found("Not found") });
+
+    let dist = std::env::var("WEB_DIST").unwrap_or_else(|_| "web/dist".into());
+    let web = ServeDir::new(&dist).fallback(ServeFile::new(format!("{dist}/index.html")));
+    let app = Router::new()
+        .nest("/api", api)
+        .fallback_service(web)
+        .layer(middleware::from_fn(same_origin))
+        .with_state(state);
+
+    let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4100);
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    println!("omnexiar-server on http://localhost:{port} (web from {dist})");
+    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+}
+
+/// Writes must come from this site: a POST whose Origin isn't this host is refused (CSRF guard on top of SameSite=Lax).
+async fn same_origin(req: Request, next: Next) -> Response {
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+        let origin = req.headers().get(header::ORIGIN).and_then(|h| h.to_str().ok());
+        let ok = match origin {
+            Some(o) => o.split("://").nth(1).map(|h| h == host).unwrap_or(false),
+            None => false,
+        };
+        if !ok {
+            return ApiError::forbidden("This request didn't come from Omnexiar.").into_response();
+        }
+    }
+    next.run(req).await
+}

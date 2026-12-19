@@ -1,0 +1,337 @@
+//! Omnexiar web, in Rust (Leptos → WebAssembly). Markup and classes are copied from the Next.js app so the
+//! screens look the same; style.css is built from the same src/app/globals.css.
+mod api;
+mod automations;
+mod board;
+mod fill;
+mod icons;
+mod notes;
+#[path = "../../server/src/notes_inline.rs"]
+mod notes_inline;
+mod overview;
+mod people;
+mod projects;
+#[path = "../../server/src/quickadd.rs"]
+mod quickadd;
+mod task;
+mod times;
+mod ui;
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::components::{ParentRoute, Redirect, Route, Router, Routes, A};
+use leptos_router::hooks::{use_location, use_navigate};
+use leptos_router::path;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+fn main() {
+    console_error_panic_hook::set_once();
+    leptos::mount::mount_to_body(App);
+}
+
+#[component]
+fn App() -> impl IntoView {
+    view! {
+        <Router>
+            <Routes fallback=|| view! { <Shell><NotPorted /></Shell> }>
+                <Route path=path!("/") view=|| view! { <Redirect path="/dashboard" /> } />
+                <Route path=path!("/dashboard") view=|| view! { <Shell><overview::Overview /></Shell> } />
+                <Route path=path!("/dashboard/reports") view=overview::ReportsRedirect />
+                <Route path=path!("/boards") view=|| view! { <Redirect path="/projects" /> } />
+                <Route path=path!("/login") view=Login />
+                <Route path=path!("/projects") view=|| view! { <Shell><projects::Projects /></Shell> } />
+                <Route path=path!("/boards/:id") view=|| view! { <Shell><board::BoardPage /></Shell> } />
+                <Route path=path!("/timesheet") view=|| view! { <Shell><times::TimesPage /></Shell> } />
+                <Route path=path!("/team") view=|| view! { <Shell><people::People /></Shell> } />
+                <Route path=path!("/team/planning") view=|| view! { <Redirect path="/timesheet?tab=planning&team=mine&view=months" /> } />
+                <Route path=path!("/times") view=|| view! { <Redirect path="/timesheet" /> } />
+                <ParentRoute path=path!("/notes") view=|| view! { <Shell><notes::Layout /></Shell> }>
+                    <Route path=path!("") view=notes::Home />
+                    <Route path=path!("trash") view=notes::Trash />
+                    <Route path=path!("updates") view=notes::Updates />
+                    <Route path=path!("templates") view=notes::Templates />
+                    <Route path=path!("s/:id") view=notes::SpaceView />
+                    <Route path=path!("p/:id") view=notes::PageView />
+                </ParentRoute>
+                <Route path=path!("/boards/:id/automations") view=|| view! { <Shell><automations::AutomationsPage /></Shell> } />
+            </Routes>
+        </Router>
+    }
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Me {
+    pub name: String,
+    pub title: Option<String>,
+}
+
+pub fn initials(name: &str) -> String {
+    name.split_whitespace().take(2).filter_map(|p| p.chars().next()).flat_map(|c| c.to_uppercase()).collect()
+}
+
+pub fn first_name(name: &str) -> String { name.split_whitespace().next().unwrap_or("").to_string() }
+
+/// Avatars are always a grey disc with Ink initials (src/components/Avatar.tsx).
+#[component]
+pub fn Avatar(name: String, size: u32) -> impl IntoView {
+    let class = if size <= 24 {
+        "inline-flex items-center justify-center rounded-full text-ink select-none font-normal leading-[1.5]"
+    } else if size <= 32 {
+        "inline-flex items-center justify-center rounded-full text-ink select-none font-medium leading-[1.3]"
+    } else {
+        "inline-flex items-center justify-center rounded-full text-ink select-none font-semibold leading-[1.5]"
+    };
+    let font = if size <= 32 { 12 } else if size <= 40 { 14 } else { 16 };
+    let style = format!("width:{size}px;height:{size}px;background:#CCCCCC;font-size:{font}px");
+    view! {
+        <span class="relative inline-flex shrink-0" title=name.clone()>
+            <span class=class style=style>{initials(&name)}</span>
+        </span>
+    }
+}
+
+/// An inline SVG copied from the current UI.
+#[component]
+pub fn Icon(svg: &'static str) -> impl IntoView {
+    view! { <span class="contents" inner_html=svg></span> }
+}
+
+fn clock(tz: &str) -> String {
+    let opts = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&opts, &"timeZone".into(), &tz.into());
+    let _ = js_sys::Reflect::set(&opts, &"hour".into(), &"numeric".into());
+    let _ = js_sys::Reflect::set(&opts, &"minute".into(), &"2-digit".into());
+    js_sys::Date::new_0().to_locale_time_string_with_options("en-US", &opts).into()
+}
+
+const NAV: [(&str, &str, &str); 8] = [
+    ("Overview", "/dashboard", icons::NAV_OVERVIEW),
+    ("Projects", "/projects", icons::NAV_BOARDS),
+    ("Chat", "/chat", icons::NAV_CHAT),
+    ("Notes", "/notes", icons::NAV_NOTES),
+    ("Times", "/timesheet", icons::NAV_TIMES),
+    ("Finance", "/finance", icons::NAV_FINANCE),
+    ("Contracts", "/contracts", icons::NAV_CONTRACTS),
+    ("People", "/team", icons::NAV_PEOPLE),
+];
+
+#[component]
+fn Shell(children: Children) -> impl IntoView {
+    let me = RwSignal::new(None::<Me>);
+    provide_context(me);
+    provide_context(ui::Toasts::new());
+    let menu = RwSignal::new(false);
+    let now = RwSignal::new(0u32);
+    spawn_local(async move {
+        if let Ok(m) = api::get::<Me>("/api/me").await {
+            me.set(Some(m));
+        }
+    });
+    // Header clocks refresh every 30 seconds.
+    if let Ok(h) = set_interval_with_handle(move || now.update(|n| *n += 1), std::time::Duration::from_secs(30)) {
+        on_cleanup(move || h.clear());
+    }
+    let location = use_location();
+    let navigate = use_navigate();
+    let sign_out = move |_| {
+        let navigate = navigate.clone();
+        spawn_local(async move {
+            let _ = api::post::<Value, _>("/api/auth/logout", &json!({})).await;
+            navigate("/login", Default::default());
+        });
+    };
+    let clocks = [("London", "Europe/London", true), ("New York", "America/New_York", false), ("Dhaka", "Asia/Dhaka", false)];
+    view! {
+        <a href="#main" class="sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:z-[200] btn-primary">"Skip to content"</a>
+        <div class="flex flex-col h-dvh overflow-hidden">
+            <header class="h-[54px] shrink-0 bg-surface border-b border-line flex items-center justify-between gap-4 px-4 md:px-8">
+                <div class="flex items-center gap-[52px] min-w-0">
+                    <A href="/dashboard" attr:aria-label="Omnexiar home" attr:class="shrink-0">
+                        <img src="/brand/omnexiar-lockup-white.svg" alt="Omnexiar" height="21" width="130" class="block w-auto select-none hidden sm:block" style="height:21px" />
+                        <img src="/brand/omnexiar-symbol.svg" alt="" aria-hidden="true" width="24" height="24" class="shrink-0 sm:hidden" />
+                    </A>
+                    <div class="hidden lg:flex items-center gap-6 rounded-lg -mx-2 px-2 py-1">
+                        {clocks.into_iter().enumerate().map(|(i, (city, tz, home))| {
+                            let label = if home { "text-xs leading-[1.1] font-semibold text-brand-text" } else { "text-xs leading-[1.1] font-semibold text-subtle" };
+                            let item = view! {
+                                <div class="flex flex-col whitespace-nowrap" title=tz>
+                                    <span class=label>{city}</span>
+                                    <span class="text-base leading-[1.2] font-semibold text-muted tabular-nums">{move || { now.get(); clock(tz) }}</span>
+                                </div>
+                            };
+                            match i {
+                                0 => view! { {item}<span class="hidden xl:block h-7 w-px bg-line" aria-hidden="true"></span> }.into_any(),
+                                _ => view! { <div class="hidden xl:block">{item}</div> }.into_any(),
+                            }
+                        }).collect_view()}
+                    </div>
+                </div>
+                <div class="flex items-center gap-3 md:gap-3.5 shrink-0">
+                    <button class="hidden md:flex hit-44 items-center gap-2.5 h-[35px] w-[260px] rounded-full border border-hover bg-surface-2 px-3 text-sm text-faint hover:border-line-strong">
+                        <img src="/brand/icons/search-fill.svg" alt="" aria-hidden="true" width="16" height="16" class="size-4 shrink-0" />
+                        <span class="flex-1 text-left">"Search or jump to…"</span>
+                        <kbd class="text-xs leading-[1.5] text-muted border border-line-strong rounded px-1 font-sans">"⌘K"</kbd>
+                    </button>
+                    <button class="md:hidden size-[35px] hit-44 grid place-items-center rounded-full border border-hover bg-surface-2 text-fg hover:border-line-strong" aria-label="Search">
+                        <img src="/brand/icons/search-fill.svg" alt="" aria-hidden="true" width="16" height="16" class="size-4 shrink-0" />
+                    </button>
+                    <div class="relative">
+                        <button aria-label="Notifications" class="hit-44 size-[35px] grid place-items-center rounded-full border transition-colors border-hover bg-surface-2 text-fg hover:border-line-strong">
+                            <img src="/brand/icons/bell-fill.svg" alt="" aria-hidden="true" width="16" height="16" class="size-4" />
+                        </button>
+                    </div>
+                    <A href="/settings" attr:aria-label="Settings" attr:title="Settings" attr:class="hidden sm:grid size-[35px] hit-44 place-items-center rounded-full border transition-colors border-hover bg-surface-2 text-fg hover:border-line-strong">
+                        <img src="/brand/icons/settings-fill.svg" alt="" aria-hidden="true" width="16" height="16" class="size-4" />
+                    </A>
+                    <div class="relative">
+                        <button aria-haspopup="menu" aria-expanded=move || menu.get().to_string() class="flex items-center gap-2.5 rounded-[11px] py-0.5 text-left" on:click=move |_| menu.update(|m| *m = !*m)>
+                            {move || me.get().map(|m| view! {
+                                <Avatar name=m.name.clone() size=35 />
+                                <span class="hidden xl:flex flex-col whitespace-nowrap">
+                                    <span class="text-sm leading-[1.5] font-semibold">{m.name.clone()}</span>
+                                    <span class="text-xs leading-[1.5] text-muted">{m.title.clone().unwrap_or_default()}</span>
+                                </span>
+                            })}
+                        </button>
+                        <Show when=move || menu.get()>
+                            <div role="menu" class="absolute right-0 top-12 z-50 w-60 rounded-xl bg-surface border border-line shadow-2xl p-1.5">
+                                <button role="menuitem" class="w-full text-left rounded-lg px-3 py-2 text-sm text-delayed hover:bg-surface-2" on:click=sign_out.clone()>"Sign out"</button>
+                            </div>
+                        </Show>
+                    </div>
+                </div>
+            </header>
+            <nav aria-label="Main" class="h-14 shrink-0 bg-ink border-b border-line flex items-center gap-6 px-4 md:px-8">
+                <div class="relative h-full min-w-0">
+                    <div class="flex items-center gap-1 h-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                        {NAV.into_iter().map(|(label, href, icon)| {
+                            let active = move || {
+                                let p = location.pathname.get();
+                                p.starts_with(href) || (href == "/projects" && p.starts_with("/boards"))
+                            };
+                            view! {
+                                <div class="h-full flex">
+                                    <A href=href attr:class=move || if active() {
+                                        "relative flex items-center gap-2 h-full px-3 text-sm leading-[1.5] font-semibold whitespace-nowrap transition-colors text-brand-text"
+                                    } else {
+                                        "relative flex items-center gap-2 h-full px-3 text-sm leading-[1.5] font-semibold whitespace-nowrap transition-colors text-muted hover:text-fg"
+                                    }>
+                                        <span class=move || if active() { "size-4 grid place-items-center shrink-0 text-brand-text" } else { "size-4 grid place-items-center shrink-0 text-subtle" }
+                                            aria-hidden="true" inner_html=icon></span>
+                                        {label}
+                                        <Show when=active>
+                                            <span class="absolute inset-x-0 bottom-0 h-0.5 bg-brand origin-center animate-[grow-x_.45s_var(--ease-spring)]" aria-hidden="true"></span>
+                                        </Show>
+                                    </A>
+                                </div>
+                            }
+                        }).collect_view()}
+                    </div>
+                </div>
+                <div class="flex-1"></div>
+            </nav>
+            <main id="main" tabindex="-1" class="flex-1 overflow-auto outline-none bg-ink">
+                {children()}
+            </main>
+            <ui::ToastStack />
+        </div>
+    }
+}
+
+#[component]
+fn NotPorted() -> impl IntoView {
+    view! {
+        <div class="page">
+            <h1 class="h1">"Not in the Rust build yet"</h1>
+            <p class="text-sm leading-[1.5] text-muted mt-1">"This screen still runs on the current app. Projects, boards and tasks are ready here."</p>
+            <div class="mt-6"><A href="/projects" attr:class="btn-primary">"Go to Projects"</A></div>
+        </div>
+    }
+}
+
+#[component]
+fn Login() -> impl IntoView {
+    let email = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<api::ApiErr>);
+    let busy = RwSignal::new(false);
+    let navigate = use_navigate();
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        busy.set(true);
+        let navigate = navigate.clone();
+        spawn_local(async move {
+            let body = json!({ "email": email.get_untracked(), "password": password.get_untracked() });
+            match api::post::<Value, _>("/api/auth/login", &body).await {
+                Ok(_) => navigate("/projects", Default::default()),
+                Err(e) => {
+                    password.set(String::new());
+                    error.set(Some(e));
+                }
+            }
+            busy.set(false);
+        });
+    };
+    let locked = move || error.get().map(|e| e.locked).unwrap_or(false);
+    let wrong = move || error.get().map(|e| !e.locked).unwrap_or(false);
+    view! {
+        <div class="group/auth min-h-dvh flex bg-ink">
+            <div class="hidden lg:flex flex-1 min-w-0 flex-col justify-between p-12 relative overflow-hidden bg-surface">
+                <div class="relative z-10">
+                    <img src="/brand/omnexiar-lockup-white.svg" alt="Omnexiar" height="21.26" width="132" class="block w-auto select-none" style="height:21.26px" />
+                </div>
+                <div aria-hidden="true" class="absolute h-[898px] w-[596px] left-[320px] top-[-209px] mix-blend-luminosity opacity-[0.12] pointer-events-none select-none">
+                    <div class="absolute inset-[-1.34%_-27.35%_-1.36%_-27.32%]" style="mask-image:url(/brand/auth-hero-mask.svg);-webkit-mask-image:url(/brand/auth-hero-mask.svg);mask-size:596px 898px;-webkit-mask-size:596px 898px;mask-position:162.846px 12.015px;-webkit-mask-position:162.846px 12.015px;mask-repeat:no-repeat;-webkit-mask-repeat:no-repeat">
+                        <img src="/brand/auth-hero-art.svg" alt="" class="absolute block inset-0 max-w-none size-full" />
+                    </div>
+                </div>
+                <div class="relative z-10 flex flex-col gap-4 w-[480px] max-w-full">
+                    <h1 class="text-5xl font-semibold leading-[1.1] tracking-[-0.72px]">"Let’s build."</h1>
+                    <p class="text-base leading-[1.5] text-muted">"Plan work on boards, track every minute with task timers, approve timesheets, sign contracts and talk to your team — all in one place."</p>
+                </div>
+                <p class="relative z-10 text-xs leading-[1.5] text-faint">"Built by ROMBI PIXEL LTD."</p>
+            </div>
+            <div class="flex-1 min-w-0 flex items-center justify-center p-6">
+                <div class="w-full max-w-[384px] max-md:[&_.input]:h-12 max-md:[&_.input]:text-[15px] max-md:[&_.btn-primary]:min-h-12 max-md:[&_.btn-secondary]:min-h-12">
+                    <div class="lg:hidden mb-10">
+                        <img src="/brand/omnexiar-lockup-white.svg" alt="Omnexiar" height="24" width="149" class="block w-auto select-none" style="height:24px" />
+                    </div>
+                    <div class="flex flex-col gap-1 mb-4">
+                        <h2 class="h1 tracking-[-0.32px]">"Welcome back"</h2>
+                        <p class="text-sm leading-[1.5] text-muted">"Sign in to your Omnexiar workspace."</p>
+                    </div>
+                    <form class="space-y-4" on:submit=submit>
+                        {move || error.get().map(|e| view! {
+                            <div role="alert" id="login-error" class="rounded-xl bg-surface p-3 flex flex-col gap-1">
+                                <p class=if e.locked { "text-sm font-semibold leading-[1.4] text-warning" } else { "text-sm font-semibold leading-[1.4] text-delayed" }>
+                                    {e.title.clone().unwrap_or(e.error.clone())}
+                                </p>
+                                {e.detail.clone().map(|d| view! { <p class="text-xs leading-[1.5] text-muted">{d}</p> })}
+                            </div>
+                        })}
+                        <div>
+                            <label class="label" for="email">"Work email"</label>
+                            <input class="input" id="email" type="email" required autocomplete="email" name="email"
+                                prop:value=email on:input=move |e| email.set(event_target_value(&e)) />
+                        </div>
+                        <div class="relative">
+                            <label class="block mb-1.5 text-xs font-medium text-muted" for="password">"Password"</label>
+                            <input class=move || if wrong() { "input !border-delayed" } else { "input " } id="password" type="password" required
+                                autocomplete="current-password" name="password" disabled=locked
+                                aria-invalid=move || wrong().then_some("true") aria-describedby=move || error.get().map(|_| "login-error")
+                                prop:value=password on:input=move |e| password.set(event_target_value(&e)) />
+                            <a class="absolute right-0 -top-3 py-3 text-xs leading-[1.3] font-medium text-brand-text hover:underline" href="/forgot-password">"Forgot password?"</a>
+                        </div>
+                        {move || if locked() {
+                            view! { <a href="/forgot-password" class="btn-primary w-full">"Reset password"</a> }.into_any()
+                        } else {
+                            view! { <button class="btn-primary w-full" disabled=busy>{move || if busy.get() { "Signing in…" } else { "Sign in" }}</button> }.into_any()
+                        }}
+                    </form>
+                    <p class="text-sm leading-[1.5] text-muted mt-4">"New here? You’ll need an invitation from your workspace owner."</p>
+                </div>
+            </div>
+        </div>
+    }
+}
