@@ -2,7 +2,7 @@
 //! ContractActions.tsx, ContractBanners.tsx, DocumentBody.tsx). Figma: Contracts — Folders; contract detail
 //! 2481:18680 sent · 18899 declined · 19131 voided · 2029:1980 completed / scope warning.
 //! The editor and change requests are in contract_editor.rs, templates in contract_templates.rs, bulk send in
-//! contract_bulk.rs and the public Verify page in verify.rs. Not here yet: the signing page (part 3b).
+//! contract_bulk.rs, the public Verify page in verify.rs and the signing page in sign.rs.
 use crate::{api, projects::Modal, ui::{self, fill, lucide, Confirm, Prompt, Svg}};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -591,7 +591,7 @@ fn spans(v: &Value) -> impl IntoView {
 }
 
 /// DocumentBody.tsx: the contract's rich text as elements (never HTML).
-fn document_body(blocks: Vec<Value>) -> impl IntoView {
+pub(crate) fn document_body(blocks: Vec<Value>) -> impl IntoView {
     let intro = blocks.iter().position(|b| s(b, "type") != "h1");
     view! {
         <div class="flex flex-col gap-3 text-muted">

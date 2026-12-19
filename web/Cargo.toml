@@ -10,7 +10,7 @@ leptos_router = "0.8"
 gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-web-sys = { version = "0.3", features = ["Blob", "ClipboardEvent", "DataTransfer", "DomRect", "DragEvent", "Element", "File", "FileList", "History", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "KeyboardEvent", "Location", "MouseEvent", "PointerEvent"] }
+web-sys = { version = "0.3", features = ["Blob", "CanvasRenderingContext2d", "ClipboardEvent", "DataTransfer", "DomRect", "DragEvent", "Element", "File", "FileList", "FileReader", "History", "HtmlCanvasElement", "HtmlImageElement", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "ImageData", "KeyboardEvent", "Location", "MouseEvent", "PointerEvent", "Url"] }
 wasm-bindgen = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
 js-sys = "0.3"

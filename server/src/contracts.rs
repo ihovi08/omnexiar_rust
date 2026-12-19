@@ -26,6 +26,8 @@ pub mod bulk;
 pub mod pdf;
 #[path = "contract_sealing.rs"]
 pub mod sealing;
+#[path = "contract_signing.rs"]
+pub mod signing;
 
 fn fmt(d: NaiveDateTime, f: &str) -> String { Local.from_utc_datetime(&d).format(f).to_string() }
 pub(crate) fn first_name(n: &str) -> String { n.split_whitespace().next().unwrap_or(n).to_string() }

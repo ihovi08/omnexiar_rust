@@ -84,7 +84,18 @@ fn signed_out() -> ApiError { ApiError(StatusCode::UNAUTHORIZED, "Sign in to con
 impl FromRequestParts<Shared> for Me {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, state: &Shared) -> Result<Self, ApiError> {
-        let jar = CookieJar::from_headers(&parts.headers);
+        me_from(&parts.headers, state).await
+    }
+}
+
+/// The signed-in workspace user on a page anyone can open (the signing page), or None.
+pub async fn optional_me(headers: &axum::http::HeaderMap, state: &Shared) -> Option<Me> {
+    me_from(headers, state).await.ok()
+}
+
+async fn me_from(headers: &axum::http::HeaderMap, state: &Shared) -> Result<Me, ApiError> {
+    {
+        let jar = CookieJar::from_headers(headers);
         let token = jar.get(COOKIE).ok_or_else(signed_out)?;
         let (uid, version) = read_token(&state.secret, token.value()).ok_or_else(signed_out)?;
         let row: Option<(String, String, String, Option<String>, bool, i32, Option<NaiveDateTime>)> = sqlx::query_as(

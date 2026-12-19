@@ -16,6 +16,9 @@ mod people;
 mod projects;
 #[path = "../../server/src/quickadd.rs"]
 mod quickadd;
+mod sign;
+#[path = "../../server/src/signature_clean.rs"]
+mod signature_clean;
 mod task;
 mod times;
 mod ui;
@@ -48,6 +51,7 @@ fn App() -> impl IntoView {
                 <Route path=path!("/boards") view=|| view! { <Redirect path="/projects" /> } />
                 <Route path=path!("/login") view=Login />
                 <Route path=path!("/verify") view=verify::VerifyPage />
+                <Route path=path!("/sign/:token") view=sign::SignPage />
                 <Route path=path!("/projects") view=|| view! { <Shell><projects::Projects /></Shell> } />
                 <Route path=path!("/boards/:id") view=|| view! { <Shell><board::BoardPage /></Shell> } />
                 <Route path=path!("/timesheet") view=|| view! { <Shell><times::TimesPage /></Shell> } />
