@@ -40,6 +40,18 @@ https://omnexiar.com) so the certificate of completion links to the right /verif
 Uploaded logos and page templates are stored under `.data/uploads` (git-ignored); set `UPLOAD_DIR` to use another
 folder, e.g. the current app's upload folder so existing branding and trading-name logos keep working.
 
+## Deploy to the server
+
+The **Deploy** workflow (Actions → Deploy → Run workflow) builds the Docker image (`Dockerfile`), copies it and `deploy/` to `/opt/omnexiar-rust` on the VPS and runs `deploy/remote.sh`. It only runs when started by hand. Choose:
+
+- **check**: read-only. Confirms the Next.js stack is there and lists accounts with two-factor sign-in (they can't sign in to the Rust build yet). Stops if no owner could sign in.
+- **deploy**: the first time, it backs up production, stops the Next.js app, copies the production database and uploaded files into the Rust stack's own database and volume, starts the Rust app and hands ports 80/443 to the Rust stack's Caddy. If any step fails, the Next.js app comes back. Later runs update the Rust app and roll back to the previous image if the new one isn't healthy.
+- **back-to-next**: puts the site back on the Next.js app. Its database is as it was at the switch, so anything entered in the Rust app since then isn't there.
+
+The Next.js stack's database, files and containers are never deleted. The server keeps its own settings in `/opt/omnexiar-rust/.env.rust` (made on the first deploy; the session secret and database password are generated there and never leave the server).
+
+Before the first run: add the repository secrets `DEPLOY_SSH_KEY` and `DEPLOY_KNOWN_HOSTS` (same values as the Next.js repo) and turn off the Next.js repo's Deploy workflow, so a Next.js deploy can't take the ports back.
+
 ## What's ported
 
 | Area | Status |

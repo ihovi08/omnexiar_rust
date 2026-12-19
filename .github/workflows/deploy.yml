@@ -1,0 +1,88 @@
+# Deploys the Rust app to the VPS. Runs only when started by hand (Actions → Deploy → Run workflow).
+# Builds the Docker image here, copies it and deploy/ to /opt/omnexiar-rust on the server, then runs deploy/remote.sh:
+#   check         read-only: finds the Next.js stack, counts accounts with two-factor sign-in, changes nothing
+#   deploy        first time: moves omnexiar.com from the Next.js app to the Rust app on a copy of production data;
+#                 after that: updates the Rust app, rolling back to the previous image if the new one isn't healthy
+#   back-to-next  puts omnexiar.com back on the Next.js app (its data is as it was at the switch)
+#
+# One-time setup — repository secrets (Settings → Secrets and variables → Actions), same values as the Next.js repo:
+#   DEPLOY_SSH_KEY      private key of a deploy-only SSH key whose public half is in the server's authorized_keys
+#   DEPLOY_KNOWN_HOSTS  the server's host key line, e.g. "187.7.22.86 ssh-ed25519 AAAA…" (pins the server)
+# Optional repository variables: DEPLOY_HOST (default 187.7.22.86), DEPLOY_USER (default root).
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "What to do on the server"
+        type: choice
+        options: [check, deploy, back-to-next]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Check secrets
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          missing=""
+          [ -n "$KEY" ] || missing="$missing DEPLOY_SSH_KEY"
+          [ -n "$HOSTS" ] || missing="$missing DEPLOY_KNOWN_HOSTS"
+          [ -z "$missing" ] || { echo "::error::Missing repository secret(s):$missing (Settings → Secrets and variables → Actions)."; exit 1; }
+          case "$KEY" in *"PRIVATE KEY-----"*) ;; *) echo "::error::DEPLOY_SSH_KEY doesn't look like a private key."; exit 1 ;; esac
+
+      - name: Set up SSH
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ vars.DEPLOY_HOST || '187.7.22.86' }}
+          USER: ${{ vars.DEPLOY_USER || 'root' }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$HOSTS" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host omnexiar-vps
+            HostName $HOST
+            User $USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 30
+            ConnectTimeout 20
+          EOF
+          ssh omnexiar-vps true && echo "Connected to the server."
+
+      - name: Build image
+        if: ${{ inputs.action != 'back-to-next' }}
+        run: docker build -t omnexiar-rust:latest .
+
+      - name: Copy image and deploy files to the server
+        if: ${{ inputs.action != 'back-to-next' }}
+        run: |
+          ssh omnexiar-vps 'mkdir -p /opt/omnexiar-rust'
+          docker save omnexiar-rust:latest | gzip -1 | ssh omnexiar-vps 'gunzip | docker load'
+          rsync -rlt --delete --exclude .env.rust --exclude .switched deploy/ omnexiar-vps:/opt/omnexiar-rust/
+
+      - name: Run on the server
+        env:
+          ACTION: ${{ inputs.action }}
+        run: ssh omnexiar-vps "sh /opt/omnexiar-rust/remote.sh $ACTION"
+
+      - name: Remove key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

@@ -1,0 +1,8 @@
+target
+web/dist
+web/node_modules
+web/style.css
+.data
+.git
+.github
+deploy
