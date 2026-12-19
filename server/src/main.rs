@@ -7,6 +7,7 @@ mod leave;
 mod automations;
 mod boards;
 mod contract_doc;
+mod contract_text;
 mod contracts;
 mod planning;
 mod overview;
@@ -135,6 +136,26 @@ async fn main() {
         .route("/contracts/{id}/delete", post(contracts::delete))
         .route("/contracts/{id}/duplicate", post(contracts::duplicate))
         .route("/contracts/{id}/move", post(contracts::move_contract))
+        .route("/contracts/editor", get(contracts::editor::new_data))
+        .route("/contracts/{id}/editor", get(contracts::editor::edit_data))
+        .route("/contracts/save", post(contracts::editor::save))
+        .route("/contracts/client-hint", post(contracts::editor::client_hint))
+        .route("/contracts/{id}/change-request", post(contracts::editor::change_request))
+        .route("/contract-clients", post(contracts::editor::create_client))
+        .route("/contract-templates", get(contracts::templates::page))
+        .route("/contract-templates/new", post(contracts::templates::create))
+        .route("/contract-templates/save", post(contracts::templates::save))
+        .route("/contract-templates/{id}/publish", post(contracts::templates::publish))
+        .route("/contract-templates/{id}/unpublish", post(contracts::templates::unpublish))
+        .route("/contract-templates/{id}/default", post(contracts::templates::set_default))
+        .route("/contract-templates/{id}/duplicate", post(contracts::templates::duplicate))
+        .route("/contract-templates/{id}/delete", post(contracts::templates::delete))
+        .route("/contract-templates/{id}/restore", post(contracts::templates::restore))
+        .route("/contract-templates/{id}/clauses/insert", post(contracts::templates::insert_clause))
+        .route("/contract-templates/{id}/clauses/remove", post(contracts::templates::remove_clause))
+        .route("/contract-clauses/save", post(contracts::templates::save_clause))
+        .route("/contract-clauses/{id}/archive", post(contracts::templates::archive_clause))
+        .route("/contract-bulk", get(contracts::bulk::page).post(contracts::bulk::send))
         .route("/contract-folders", post(contracts::create_folder))
         .route("/contract-folders/{id}", post(contracts::rename_folder))
         .route("/contract-folders/{id}/delete", post(contracts::delete_folder))

@@ -1,7 +1,8 @@
 //! Contracts, part 1 (src/app/(app)/contracts/page.tsx and [id]/page.tsx; components/contracts/Folders.tsx,
 //! ContractActions.tsx, ContractBanners.tsx, DocumentBody.tsx). Figma: Contracts — Folders; contract detail
 //! 2481:18680 sent · 18899 declined · 19131 voided · 2029:1980 completed / scope warning.
-//! Not here yet: the editor, templates and change requests (part 2); signing, PDFs and Verify (part 3).
+//! The editor and change requests are in contract_editor.rs. Not here yet: templates and bulk send (part 2b);
+//! signing, PDFs and Verify (part 3).
 use crate::{api, projects::Modal, ui::{self, fill, lucide, Confirm, Prompt, Svg}};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -61,6 +62,13 @@ async fn call(t: ui::Toasts, path: String, body: Value) -> Option<Value> {
         Err(e) => { if !e.signed_out() { t.error(e.error); } None }
     }
 }
+
+#[path = "contract_editor.rs"]
+pub mod editor;
+#[path = "contract_templates.rs"]
+pub mod templates;
+#[path = "contract_bulk.rs"]
+pub mod bulk;
 
 // ───────────── Contracts list ─────────────
 
@@ -500,8 +508,7 @@ pub fn ContractPage() -> impl IntoView {
         spawn_local(async move {
             let r = call(t, format!("/api/contracts/{id}/duplicate"), json!({})).await;
             busy.try_set(None);
-            // The editor comes in part 2; until then the copy opens on its contract page.
-            if let Some(r) = r { t.success(ok); nav(&format!("/contracts/{}", s(&r, "id")), Default::default()); }
+            if let Some(r) = r { t.success(ok); nav(&format!("/contracts/{}/edit", s(&r, "id")), Default::default()); }
         });
     });
     let nav3 = navigate.clone();
@@ -685,7 +692,7 @@ fn detail_view(d: Value, ask: RwSignal<Option<Ask>>, busy: RwSignal<Option<&'sta
                         banner(s(&x, "title"), s(&x, "body"), msg)
                     })}
                     {d["voided"].is_object().then(|| banner(s(&d["voided"], "title"), s(&d["voided"], "body"), None))}
-                    {d["scope"].is_object().then(|| scope_banner(d["scope"].clone(), s(&d, "title")))}
+                    {d["scope"].is_object().then(|| scope_banner(d["scope"].clone(), s(&d, "title"), s(&d, "id")))}
                 </div>
             })}
 
@@ -779,16 +786,66 @@ fn detail_view(d: Value, ask: RwSignal<Option<Ask>>, busy: RwSignal<Option<&'sta
     }.into_any()
 }
 
-/// ScopeBanner (ContractBanners.tsx): hours logged on out-of-scope tasks of the linked boards. "Raise change request"
-/// comes with the contract editor (part 2).
-fn scope_banner(sc: Value, contract_title: String) -> impl IntoView {
+/// ScopeBanner (ContractBanners.tsx): hours logged on out-of-scope tasks of the linked boards, and "Raise change request".
+/// The "Raise change request" dialog: makes a draft priced from this contract, with the out-of-scope tasks as its schedule.
+fn change_request_modal(sc: Value, contract_title: String, id: String, boards: Vec<String>, wher: String, close: Callback<()>) -> impl IntoView {
+    let t = ui::toasts();
+    let navigate = use_navigate();
+    let title = RwSignal::new(s(&sc, "defaultTitle"));
+    let pending = RwSignal::new(false);
+    let tasks = arr(&sc, "tasks");
+    let n = tasks.len();
+    let names = tasks.iter().map(|x| s(x, "title")).collect::<Vec<_>>().join(", ");
+    let folder = sc["folderLabel"].as_str().map(|f| format!(" in Contracts › {f}")).unwrap_or_default();
+    let signer = sc["signerName"].as_str().unwrap_or("the client").to_string();
+    let submit = move |e: leptos::ev::SubmitEvent| {
+        e.prevent_default();
+        if pending.get_untracked() { return; }
+        pending.set(true);
+        let (id, nav) = (id.clone(), navigate.clone());
+        spawn_local(async move {
+            let r = call(t, format!("/api/contracts/{id}/change-request"), json!({ "title": title.get_untracked() })).await;
+            pending.try_set(false);
+            if let Some(r) = r { t.success("Change request drafted"); close.run(()); nav(&format!("/contracts/{}", s(&r, "id")), Default::default()); }
+        });
+    };
+    view! {
+        <Modal title="Raise change request".to_string() description=format!("{contract_title} · {}", boards.join(", ")) size="480" close=close>
+            <form class="flex flex-col gap-4" on:submit=submit>
+                <div><label class="label" for="cr-title">"Title"</label>
+                    <input id="cr-title" class="input" maxlength="200" prop:value=move || title.get() on:input=move |e| title.set(event_target_value(&e)) /></div>
+                <div class="rounded-xl bg-surface-2 p-4 flex flex-col gap-1">
+                    <p class="text-xs leading-[1.5] text-muted">{format!("Out-of-scope work · from {wher}")}</p>
+                    <p class="text-sm leading-[1.5]">{format!("{n} {} · {} logged · {names}", if n == 1 { "task" } else { "tasks" }, s(&sc, "totalHours"))}</p>
+                </div>
+                <div class="rounded-xl bg-surface-2 p-4 flex flex-col gap-1">
+                    <p class="text-xs leading-[1.5] text-muted">{format!("Pricing · from {contract_title}")}</p>
+                    <p class="text-sm leading-[1.5]">{s(&sc, "pricing")}</p>
+                </div>
+                <p class="text-xs leading-[1.5] text-muted">{format!("Creates a draft{folder} with these tasks as its schedule. You send it to {signer} to sign. Time on these tasks stays flagged until it’s signed.")}</p>
+                <div class="flex justify-end gap-2">
+                    <button type="button" class="btn-ghost" on:click=move |_| close.run(())>"Cancel"</button>
+                    <button type="submit" class="btn-primary" disabled=move || pending.get()>{move || if pending.get() { "Creating…" } else { "Create draft" }}</button>
+                </div>
+            </form>
+        </Modal>
+    }
+}
+
+fn scope_banner(sc: Value, contract_title: String, contract_id: String) -> impl IntoView {
     let tasks = arr(&sc, "tasks");
     let boards: Vec<String> = arr(&sc, "boards").iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
     let n = tasks.len();
     let wher = if boards.len() == 1 { format!("the {} board", boards[0]) } else { format!("{} linked boards", boards.len()) };
     let show = RwSignal::new(false);
+    let raise = RwSignal::new(false);
     let many = boards.len() > 1;
+    let modal = {
+        let (sc, ct, boards, wher) = (sc.clone(), contract_title.clone(), boards.clone(), wher.clone());
+        move || raise.get().then(|| change_request_modal(sc.clone(), ct.clone(), contract_id.clone(), boards.clone(), wher.clone(), Callback::new(move |_| raise.set(false))))
+    };
     view! {
+        {modal}
         <div class="callout flex-col sm:flex-row" role="status">
             <div class="flex-1 min-w-0 flex gap-3">
                 <Svg html=lucide(lucide::CLOCK, "size-[18px] shrink-0 mt-0.5 text-warning") />
@@ -811,6 +868,7 @@ fn scope_banner(sc: Value, contract_title: String) -> impl IntoView {
             <div class="flex items-center gap-2 shrink-0 self-start sm:self-center">
                 <button type="button" class="btn-tonal btn-sm" aria-expanded=move || show.get().to_string() on:click=move |_| show.update(|v| *v = !*v)>
                     {move || if show.get() { "Hide tasks" } else { "View tasks" }}</button>
+                <button type="button" class="btn-primary btn-sm" on:click=move |_| raise.set(true)>"Raise change request"</button>
             </div>
         </div>
     }

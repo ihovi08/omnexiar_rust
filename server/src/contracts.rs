@@ -16,9 +16,16 @@ use std::collections::{HashMap, HashSet};
 
 pub const MAX_FOLDER_DEPTH: usize = 5;
 
+#[path = "contract_editor.rs"]
+pub mod editor;
+#[path = "contract_templates.rs"]
+pub mod templates;
+#[path = "contract_bulk.rs"]
+pub mod bulk;
+
 fn fmt(d: NaiveDateTime, f: &str) -> String { Local.from_utc_datetime(&d).format(f).to_string() }
-fn first_name(n: &str) -> String { n.split_whitespace().next().unwrap_or(n).to_string() }
-fn and_list(xs: &[String]) -> String {
+pub(crate) fn first_name(n: &str) -> String { n.split_whitespace().next().unwrap_or(n).to_string() }
+pub(crate) fn and_list(xs: &[String]) -> String {
     match xs.len() { 0 => String::new(), 1 => xs[0].clone(), n => format!("{} and {}", xs[..n - 1].join(", "), xs[n - 1]) }
 }
 /// "Ikram Hossain <ikram@…>" → "Ikram Hossain"
@@ -28,10 +35,10 @@ fn display_actor(a: &str) -> String {
 fn status_label(s: &str) -> String {
     match s { "DRAFT" => "Draft", "SENT" => "Sent", "COMPLETED" => "Completed", "DECLINED" => "Declined", "VOIDED" => "Voided", _ => s }.to_string()
 }
-fn owner_only(me: &Me, what: &str) -> Result<(), ApiError> {
+pub(crate) fn owner_only(me: &Me, what: &str) -> Result<(), ApiError> {
     if me.role == "ADMIN" { Ok(()) } else { Err(ApiError::forbidden(format!("Only owners can {what}."))) }
 }
-async fn actor(state: &Shared, me: &Me) -> Result<String, ApiError> {
+pub(crate) async fn actor(state: &Shared, me: &Me) -> Result<String, ApiError> {
     let email: String = sqlx::query_scalar(r#"select email from "User" where id = $1"#).bind(&me.id).fetch_one(&state.db).await?;
     Ok(format!("{} <{}>", me.name, email))
 }
@@ -71,10 +78,10 @@ pub async fn append_event(db: &sqlx::PgPool, contract_id: &str, action: &str, ac
 
 // ───────────── Folders (lib/contract-folders.ts) ─────────────
 
-struct Folder { id: String, name: String, parent: Option<String>, depth: usize, path: String, children: Vec<String> }
+pub(crate) struct Folder { id: String, name: String, parent: Option<String>, depth: usize, path: String, children: Vec<String> }
 
 /// Flat rows → tree in name order with "Parent / Child" paths (orphans are top level). Returns folders in tree order.
-fn build_tree(rows: Vec<(String, String, Option<String>)>) -> (Vec<String>, HashMap<String, Folder>) {
+pub(crate) fn build_tree(rows: Vec<(String, String, Option<String>)>) -> (Vec<String>, HashMap<String, Folder>) {
     let mut by: HashMap<String, Folder> = rows.into_iter().map(|(id, name, parent)| (id.clone(), Folder { id, name, parent, depth: 0, path: String::new(), children: vec![] })).collect();
     let ids: Vec<String> = by.keys().cloned().collect();
     let mut roots = vec![];
@@ -99,12 +106,12 @@ fn build_tree(rows: Vec<(String, String, Option<String>)>) -> (Vec<String>, Hash
     walk(&mut roots, &mut by, 0, "", &mut flat);
     (flat, by)
 }
-fn descendants(by: &HashMap<String, Folder>, id: &str) -> Vec<String> {
+pub(crate) fn descendants(by: &HashMap<String, Folder>, id: &str) -> Vec<String> {
     let mut out = vec![id.to_string()];
     for c in &by[id].children { out.extend(descendants(by, c)); }
     out
 }
-async fn folder_rows(db: &sqlx::PgPool) -> Result<Vec<(String, String, Option<String>)>, ApiError> {
+pub(crate) async fn folder_rows(db: &sqlx::PgPool) -> Result<Vec<(String, String, Option<String>)>, ApiError> {
     Ok(sqlx::query_as(r#"select id, name, "parentId" from "ContractFolder""#).fetch_all(db).await?)
 }
 
@@ -216,7 +223,7 @@ pub async fn list(State(state): State<Shared>, me: Me, Query(q): Query<ListQ>) -
 // ───────────── Contract page ─────────────
 
 #[derive(sqlx::FromRow)]
-struct C {
+pub(crate) struct C {
     id: String, title: String, body: String, status: String, sequential: bool, #[sqlx(rename = "documentHash")] document_hash: Option<String>,
     #[sqlx(rename = "hasPdf")] has_pdf: bool, #[sqlx(rename = "finalPdfHash")] final_pdf_hash: Option<String>, #[sqlx(rename = "createdById")] created_by_id: String,
     #[sqlx(rename = "createdAt")] created_at: NaiveDateTime, #[sqlx(rename = "sentAt")] sent_at: Option<NaiveDateTime>, #[sqlx(rename = "completedAt")] completed_at: Option<NaiveDateTime>,
@@ -226,18 +233,18 @@ struct C {
     #[sqlx(rename = "brandLetterheadKey")] brand_letterhead_key: Option<String>, #[sqlx(rename = "brandLetterheadName")] brand_letterhead_name: Option<String>,
     #[sqlx(rename = "creatorName")] creator_name: String, #[sqlx(rename = "creatorRole")] creator_role: String,
 }
-const C_SQL: &str = r#"select c.id, c.title, c.body, c.status, c.sequential, c."documentHash", c."finalPdf" is not null as "hasPdf", c."finalPdfHash", c."createdById",
+pub(crate) const C_SQL: &str = r#"select c.id, c.title, c.body, c.status, c.sequential, c."documentHash", c."finalPdf" is not null as "hasPdf", c."finalPdfHash", c."createdById",
     c."createdAt", c."sentAt", c."completedAt", c."voidReason", c."folderId", c."tradingNameId", c."brandSnapshot", c.kind, c.terms, c.layout, c."templateId",
     c."brandLogoKey", c."brandLogoName", c."brandLetterheadKey", c."brandLetterheadName", u.name as "creatorName", u.role as "creatorRole"
     from "Contract" c join "User" u on u.id = c."createdById" where c.id = $1"#;
 
 #[derive(sqlx::FromRow, Clone)]
-struct S {
+pub(crate) struct S {
     id: String, name: String, email: String, #[sqlx(rename = "userId")] user_id: Option<String>, order: i32, token: String, status: String,
     #[sqlx(rename = "lastRemindedAt")] last_reminded_at: Option<NaiveDateTime>, #[sqlx(rename = "authMethod")] auth_method: Option<String>,
     #[sqlx(rename = "signedAt")] signed_at: Option<NaiveDateTime>, #[sqlx(rename = "declineReason")] decline_reason: Option<String>, ip: Option<String>,
 }
-async fn signers_of(db: &sqlx::PgPool, id: &str) -> Result<Vec<S>, ApiError> {
+pub(crate) async fn signers_of(db: &sqlx::PgPool, id: &str) -> Result<Vec<S>, ApiError> {
     Ok(sqlx::query_as(r#"select id, name, email, "userId", "order", token, status, "lastRemindedAt", "authMethod", "signedAt", "declineReason", ip from "Signer" where "contractId" = $1 order by "order""#)
         .bind(id).fetch_all(db).await?)
 }
@@ -273,12 +280,12 @@ fn state_label(s: &str) -> &'static str {
 }
 
 /// Labels matching OUT_OF_SCOPE_RE = /out[- ]of[- ]scope|change request/i.
-fn out_of_scope(labels: &str) -> bool {
+pub(crate) fn out_of_scope(labels: &str) -> bool {
     let l = labels.to_lowercase();
     l.contains("change request") || ["out of scope", "out-of scope", "out of-scope", "out-of-scope"].iter().any(|p| l.contains(p))
 }
 /// "38 h", "12.5 h"
-fn fmt_hours(sec: i64) -> String {
+pub(crate) fn fmt_hours(sec: i64) -> String {
     let h = sec as f64 / 3600.0;
     if h >= 10.0 || h.fract() == 0.0 { format!("{} h", h.round() as i64) } else { format!("{h:.1} h") }
 }
@@ -371,6 +378,7 @@ pub async fn detail(State(state): State<Shared>, me: Me, Path(id): Path<String>)
 
     // Scope warning: time logged on out-of-scope tasks of the boards linked to this contract.
     let scope = if can_manage && c.status != "DRAFT" && c.status != "VOIDED" { scope_of(db, &c.id).await? } else { None };
+    let scope = match scope { Some(s) => Some(editor::scope_view(db, &c, &me.id, s).await?), None => None };
 
     // Seal box. Checking the PAdES seal itself comes with PDF sealing (part 3); until then a sealed PDF is reported
     // as not verified rather than claimed intact.
@@ -431,7 +439,7 @@ fn urlencode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-async fn scope_of(db: &sqlx::PgPool, contract_id: &str) -> Result<Option<Value>, ApiError> {
+pub(crate) async fn scope_of(db: &sqlx::PgPool, contract_id: &str) -> Result<Option<Value>, ApiError> {
     let links: Vec<(String, String)> = sqlx::query_as(r#"select b.id, b.name from "BoardFinance" f join "Board" b on b.id = f."boardId" where f."contractId" = $1 and b."archivedAt" is null"#)
         .bind(contract_id).fetch_all(db).await?;
     if links.is_empty() { return Ok(None); }
@@ -458,14 +466,14 @@ async fn scope_of(db: &sqlx::PgPool, contract_id: &str) -> Result<Option<Value>,
 /// TradingBrand, field order as JSON.stringify writes it (Contract.brandSnapshot).
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-struct Brand {
+pub(crate) struct Brand {
     id: Option<String>, kind: String, name: String, has_logo: bool, logo_key: Option<String>, colors: Colors, font: String,
     sender_name: String, from_address: String, reply_to: Option<String>, legal_footer: String, website: Option<String>, powered_by: bool,
 }
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct Colors { brand: String, navy: String, body: String, soft: String, line: String }
 
-fn omnexiar_brand() -> Brand {
+pub(crate) fn omnexiar_brand() -> Brand {
     Brand {
         id: None, kind: "OMNEXIAR".into(), name: "Omnexiar".into(), has_logo: false, logo_key: None,
         colors: Colors { brand: "#1268DC".into(), navy: "#0D0D0D".into(), body: "#4D4D4D".into(), soft: "#F2F2F2".into(), line: "#E0E0E0".into() },
@@ -473,7 +481,7 @@ fn omnexiar_brand() -> Brand {
         legal_footer: "ROMBI PIXEL LTD · Co. No. 15947340 · Suite A, 82 James Carter Road, Bury St. Edmunds, IP28 7DE".into(), website: None, powered_by: false,
     }
 }
-async fn brand_by_id(db: &sqlx::PgPool, id: Option<&str>) -> Result<Brand, ApiError> {
+pub(crate) async fn brand_by_id(db: &sqlx::PgPool, id: Option<&str>) -> Result<Brand, ApiError> {
     let Some(id) = id else { return Ok(omnexiar_brand()) };
     type T = (String, String, String, Option<String>, String, String, String, String, String, String, String, String, Option<String>, String, Option<String>, bool);
     let r: Option<T> = sqlx::query_as(r#"select id, name, kind, "logoKey", "brandColor", "navyColor", "bodyColor", "softColor", "lineColor", font, "senderName", "fromAddress", "replyTo", "legalFooter", website, "poweredBy" from "TradingName" where id = $1 and "archivedAt" is null"#)
@@ -493,7 +501,7 @@ async fn brand_of(db: &sqlx::PgPool, c: &C) -> Result<Option<Value>, ApiError> {
     Ok(Some(serde_json::to_value(brand_by_id(db, c.trading_name_id.as_deref()).await?).unwrap()))
 }
 
-fn key_ok(k: &str) -> bool { k.len() == 48 && k.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
+pub(crate) fn key_ok(k: &str) -> bool { k.len() == 48 && k.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
 /// brandingFingerprint(): which logo and letterhead files the contract went out with (for the audit trail).
 fn branding_fingerprint(c: &C) -> Option<String> {
     let dir = std::env::var("UPLOAD_DIR").unwrap_or_else(|_| ".data/uploads".into());
@@ -507,7 +515,7 @@ fn branding_fingerprint(c: &C) -> Option<String> {
 
 // ───────────── Actions ─────────────
 
-async fn load(db: &sqlx::PgPool, id: &str) -> Result<C, ApiError> {
+pub(crate) async fn load(db: &sqlx::PgPool, id: &str) -> Result<C, ApiError> {
     sqlx::query_as(C_SQL).bind(id).fetch_optional(db).await?.ok_or_else(|| ApiError::not_found("Not found"))
 }
 
@@ -612,7 +620,7 @@ pub async fn delete(State(state): State<Shared>, me: Me, Path(id): Path<String>)
     Ok(Json(json!({ "ok": true })))
 }
 
-fn new_token() -> String {
+pub(crate) fn new_token() -> String {
     use base64::Engine;
     use rand::RngCore;
     let mut b = [0u8; 24];

@@ -4,6 +4,8 @@ mod api;
 mod automations;
 mod board;
 mod contracts;
+#[path = "../../server/src/contract_text.rs"]
+mod contract_text;
 mod fill;
 mod icons;
 mod notes;
@@ -33,7 +35,10 @@ fn main() {
 
 #[component]
 fn App() -> impl IntoView {
+    // Above the router, so a toast shown just before moving to another page stays up.
+    provide_context(ui::Toasts::new());
     view! {
+        <ui::ToastStack />
         <Router>
             <Routes fallback=|| view! { <Shell><NotPorted /></Shell> }>
                 <Route path=path!("/") view=|| view! { <Redirect path="/dashboard" /> } />
@@ -57,10 +62,10 @@ fn App() -> impl IntoView {
                 </ParentRoute>
                 <Route path=path!("/boards/:id/automations") view=|| view! { <Shell><automations::AutomationsPage /></Shell> } />
                 <Route path=path!("/contracts") view=|| view! { <Shell><contracts::ContractsList /></Shell> } />
-                // Part 2 (editor, templates, bulk send) isn't ported yet: keep these off the :id route.
-                <Route path=path!("/contracts/new") view=|| view! { <Shell><NotPorted /></Shell> } />
-                <Route path=path!("/contracts/bulk") view=|| view! { <Shell><NotPorted /></Shell> } />
-                <Route path=path!("/contracts/templates") view=|| view! { <Shell><NotPorted /></Shell> } />
+                <Route path=path!("/contracts/new") view=|| view! { <Shell><contracts::editor::NewContract /></Shell> } />
+                <Route path=path!("/contracts/bulk") view=|| view! { <Shell><contracts::bulk::BulkSendPage /></Shell> } />
+                <Route path=path!("/contracts/templates") view=|| view! { <Shell><contracts::templates::TemplatesPage /></Shell> } />
+                <Route path=path!("/contracts/:id/edit") view=|| view! { <Shell><contracts::editor::EditContract /></Shell> } />
                 <Route path=path!("/contracts/:id") view=|| view! { <Shell><contracts::ContractPage /></Shell> } />
             </Routes>
         </Router>
@@ -127,7 +132,6 @@ const NAV: [(&str, &str, &str); 8] = [
 fn Shell(children: Children) -> impl IntoView {
     let me = RwSignal::new(None::<Me>);
     provide_context(me);
-    provide_context(ui::Toasts::new());
     let menu = RwSignal::new(false);
     let now = RwSignal::new(0u32);
     spawn_local(async move {
@@ -241,7 +245,6 @@ fn Shell(children: Children) -> impl IntoView {
             <main id="main" tabindex="-1" class="flex-1 overflow-auto outline-none bg-ink">
                 {children()}
             </main>
-            <ui::ToastStack />
         </div>
     }
 }
