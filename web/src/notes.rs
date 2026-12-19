@@ -1,9 +1,12 @@
-//! Notes, part 1 (src/app/(app)/notes/*, src/components/notes/NotesSidebar.tsx, NotesHome.tsx, NotesPages.tsx,
-//! SearchDialog.tsx, NewSpaceModal.tsx, MoveModal.tsx and the reading view of PageEditor.tsx / Blocks.tsx).
-//! Figma: Notes — Home 2100:7695, sidebar, Page editor 2101:7833. Pages open read-only here: the editor, comments,
-//! sharing and history come in the next part.
+//! Notes (src/app/(app)/notes/*, src/components/notes/NotesSidebar.tsx, NotesHome.tsx, NotesPages.tsx,
+//! SearchDialog.tsx, NewSpaceModal.tsx, MoveModal.tsx and the reading view of Blocks.tsx).
+//! Figma: Notes — Home 2100:7695, sidebar, Page editor 2101:7833. The page itself (editor, comments, sharing,
+//! history) is in notes_editor.rs.
 use crate::notes_inline::{inline_tokens, Tok};
 use crate::{api, projects::Modal, ui::{self, fill, lucide, Confirm, Svg}, Avatar};
+
+#[path = "notes_editor.rs"]
+mod editor;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::{Outlet, A};
@@ -1249,9 +1252,28 @@ fn text_class(t: &str) -> &'static str {
 }
 
 /// Inline text → elements (inline.tsx Inline). Never HTML.
-fn inline_view(text: &str, embeds: &Value) -> AnyView {
+fn inline_view(text: &str, embeds: &Value) -> AnyView { inline_view_h(text, embeds, &[], None) }
+
+/// Plain text with commented quotes underlined (inline.tsx highlight); a click opens the comments.
+fn highlighted(text: String, hs: &[String], on: Option<Callback<()>>) -> AnyView {
+    let hs: Vec<&String> = hs.iter().filter(|h| !h.is_empty() && text.contains(h.as_str())).collect();
+    if hs.is_empty() { return text.into_any(); }
+    let mut out: Vec<AnyView> = vec![];
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let best = hs.iter().filter_map(|h| rest.find(h.as_str()).map(|at| (at, *h))).min_by_key(|x| x.0);
+        let Some((at, h)) = best else { out.push(rest.to_string().into_any()); break };
+        if at > 0 { out.push(rest[..at].to_string().into_any()); }
+        let q = h.clone();
+        out.push(view! { <button type="button" on:click=move |_| if let Some(f) = on { f.run(()) } class="text-warning underline decoration-from-font underline-offset-2 cursor-pointer text-left">{q}</button> }.into_any());
+        rest = &rest[at + h.len()..];
+    }
+    out.into_iter().collect_view().into_any()
+}
+
+fn inline_view_h(text: &str, embeds: &Value, hs: &[String], on: Option<Callback<()>>) -> AnyView {
     inline_tokens(text).into_iter().map(|t| match t {
-        Tok::Text(x) => x.into_any(),
+        Tok::Text(x) => highlighted(x, hs, on),
         Tok::Mention(n) => view! { <span class="rounded px-1 bg-brand-subtle text-brand-text text-[0.875em] leading-[1.5]">{format!("@{n}")}</span> }.into_any(),
         Tok::Task(n, id) => match embeds["tasks"][&id]["href"].as_str() {
             Some(h) => view! { <A href=h.to_string() attr:class="rounded px-1 bg-surface-2 text-fg text-[0.875em] font-medium hover:underline">{format!("#{n}")}</A> }.into_any(),
@@ -1465,169 +1487,19 @@ pub fn PageView() -> impl IntoView {
     let c = ctx();
     let params = use_params_map();
     let (data, err) = loader(c, move || params.with(|p| p.get("id")).map(|id| format!("/api/notes/pages/{id}")));
-    move || match (data.get(), err.get()) {
+    // The editor is built once per page; later reloads (after a property change) only refresh what it reads from `data`.
+    let key = Memo::new(move |_| data.with(|d| d.as_ref().map(|d| (s(d, "id"), b(d, "trashed")))));
+    // A Memo, so a reload that sets the same (empty) error doesn't rebuild the editor.
+    let err = Memo::new(move |_| err.get());
+    move || match (key.get(), err.get()) {
         (_, Some(e)) if e.contains("access") => no_access("You don’t have access to this page", "It may have been deleted, or it’s shared with specific people only. Ask the page owner to share it with you.", "/notes", "Back to Notes home").into_any(),
         (_, Some(e)) => load_error(e).into_any(),
         (None, _) => loading().into_any(),
-        (Some(p), _) if b(&p, "trashed") => no_access("This page is in Trash", "Pages stay in Trash for 30 days. Restore it from Trash to keep editing.", "/notes/trash", "Open Trash").into_any(),
-        (Some(p), _) => page_body(p).into_any(),
+        (Some((_, true)), _) => no_access("This page is in Trash", "Pages stay in Trash for 30 days. Restore it from Trash to keep editing.", "/notes/trash", "Open Trash").into_any(),
+        (Some((id, false)), _) => view! { <editor::Editor data=data page_id=id /> }.into_any(),
     }
 }
 
-const MENU_ITEM: &str = "w-full flex items-center gap-2.5 rounded px-2.5 py-[7px] min-h-9 text-left text-xs leading-[1.5] text-fg hover:bg-hover";
-
-fn page_body(p: Value) -> impl IntoView {
-    let c = ctx();
-    let id = s(&p, "id");
-    let title = s(&p, "title");
-    let shown_title = if title.is_empty() { "Untitled".to_string() } else { title.clone() };
-    let level = s(&p, "level");
-    let can_edit = level == "EDIT" || level == "FULL";
-    let full = level == "FULL";
-    let favorite = b(&p, "favorite");
-    let more = RwSignal::new(false);
-    let moving = RwSignal::new(false);
-    let embeds = p["embeds"].clone();
-    let blocks = arr(&p, "blocks");
-    let cover = p["cover"].as_str().and_then(cover_css);
-    let last = p["lastEdit"].clone();
-    let status = p["status"].as_str().map(str::to_string);
-    let tags = arr(&p, "tags");
-    let linked = arr(&p, "linkedTasks");
-    let all_tasks = RwSignal::new(false);
-    let versions = p["versions"].as_i64().unwrap_or(0).max(1);
-    let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { more.set(false) });
-    on_cleanup(move || esc.remove());
-
-    let act = Callback::new(move |what: &'static str| {
-        more.set(false);
-        let id = id.clone();
-        let title = shown_title.clone();
-        match what {
-            "favorite" => spawn_local(async move { if call(c.t, format!("/api/notes/pages/{id}/favorite"), json!({})).await.is_some() { c.refresh(); } }),
-            "link" => { copy_text(&format!("{}/notes/p/{id}", window().location().origin().unwrap_or_default())); c.t.success("Link copied"); }
-            "duplicate" => spawn_local(async move {
-                if let Some(r) = call(c.t, format!("/api/notes/pages/{id}/duplicate"), json!({})).await { c.t.success("Page duplicated"); c.refresh(); c.go(&format!("/notes/p/{}", s(&r, "id"))); }
-            }),
-            "move" => moving.set(true),
-            "trash" => spawn_local(async move {
-                if call(c.t, format!("/api/notes/pages/{id}/trash"), json!({})).await.is_some() {
-                    let rid = id.clone();
-                    c.t.action(format!("“{title}” moved to Trash"), "Undo", true, move || {
-                        let rid = rid.clone();
-                        spawn_local(async move { if call(c.t, format!("/api/notes/pages/{rid}/restore"), json!({})).await.is_some() { c.refresh(); c.go(&format!("/notes/p/{rid}")); } });
-                    });
-                    c.refresh();
-                    c.go("/notes");
-                }
-            }),
-            _ => {}
-        }
-    });
-    let item = move |what: &'static str, label: &'static str, icon: &'static str, danger: bool| view! {
-        <button type="button" role="menuitem" class=if danger { format!("{MENU_ITEM} !text-delayed") } else { MENU_ITEM.to_string() } on:click=move |_| act.run(what)>
-            <Svg html=lucide(icon, if danger { "size-4" } else { "size-4 text-subtle" }) />{label}
-        </button>
-    };
-    let empty = blocks.iter().all(|bk| bk["type"] == "p" && s(bk, "text").trim().is_empty());
-    let mut n = 0usize;
-    let rendered: Vec<AnyView> = blocks.iter().filter(|_| !empty).map(|bk| {
-        n = if bk["type"] == "numbered" { n + 1 } else { 0 };
-        block_view(bk, n.max(1), &embeds)
-    }).collect();
-    let page_id = s(&p, "id");
-    view! {
-        <div class="min-h-full flex flex-col">
-            <div class="sticky top-0 z-30 bg-ink flex items-center gap-2.5 px-5 py-2.5 min-h-16">
-                <nav aria-label="Breadcrumb" class="flex items-center gap-2.5 shrink-0 max-w-[50%] overflow-hidden text-xs leading-[1.5] whitespace-nowrap">
-                    {arr(&p, "crumbs").into_iter().map(|cr| view! {
-                        <span class="flex items-center gap-2.5 min-w-0">
-                            <A href=s(&cr, "href") attr:class="text-muted hover:text-fg truncate max-w-[200px]">{s(&cr, "label")}</A>
-                            <span class="text-faint" aria-hidden="true">"/"</span>
-                        </span>
-                    }).collect_view()}
-                    <span class="text-fg truncate max-w-[260px]" aria-current="page">{if title.is_empty() { "Untitled".to_string() } else { title.clone() }}</span>
-                </nav>
-                <span class="hidden lg:flex items-center gap-1.5 rounded-full border border-hover bg-surface-2 pl-2 pr-2.5 py-[3px] text-xs leading-[1.5] text-muted min-w-0 shrink max-w-[420px]">
-                    <Svg html=lucide(lucide::USERS, "size-3 text-subtle shrink-0") /><span class="truncate">{s(&p, "badge")}</span>
-                </span>
-                {if can_edit {
-                    view! { <span class="tag-new" title="Pages open read-only in the Rust build for now. Editing, comments, sharing and history come next.">"Read-only here"</span> }.into_any()
-                } else {
-                    view! { <span class="tag-new">{if level == "COMMENT" { "Can comment" } else { "View only" }}</span> }.into_any()
-                }}
-                <span class="flex-1"></span>
-                <span class="shrink-0 text-xs leading-[1.5] whitespace-nowrap text-faint" role="status">{format!("Edited {}", when(&s(&last, "at")))}</span>
-                <div class="relative shrink-0">
-                    <button type="button" aria-label="More" aria-haspopup="menu" aria-expanded=move || more.get().to_string() on:click=move |_| more.update(|m| *m = !*m)
-                        class="relative grid place-items-center size-[35px] rounded-full bg-surface-2 border border-hover hover:bg-hover before:absolute before:-inset-[5px] before:content-['']">
-                        <Svg html=lucide(lucide::ELLIPSIS, "size-[18px] text-subtle") />
-                    </button>
-                    {move || more.get().then(|| view! {
-                        <div class="fixed inset-0 z-30" on:click=move |_| more.set(false)></div>
-                        <div role="menu" class="absolute right-0 top-full mt-1 z-40 w-[240px] rounded-xl border border-line-strong bg-surface-2 p-1.5 shadow-elev-2">
-                            {item("favorite", if favorite { "Remove from favorites" } else { "Add to favorites" }, lc::STAR, false)}
-                            {item("link", "Copy link", lc::LINK_2, false)}
-                            {item("duplicate", "Duplicate", lucide::COPY, false)}
-                            {full.then(|| item("move", "Move to…", lc::FOLDER_INPUT, false))}
-                            {can_edit.then(|| view! { <div class="h-px bg-line my-1"></div>{item("trash", "Move to Trash", lucide::TRASH_2, true)} })}
-                        </div>
-                    })}
-                </div>
-            </div>
-            {cover.map(|bg| view! { <div class="h-40 shrink-0 w-full" style=format!("background:{bg}") aria-hidden="true"></div> })}
-            <div class=if cover.is_some() { "relative flex items-start justify-center px-4 md:px-16 xl:px-24 pb-16 pt-[37px]" } else { "relative flex items-start justify-center px-4 md:px-16 xl:px-24 pb-16 pt-12" }>
-                <article class="flex flex-col gap-3.5 w-full max-w-[720px]" aria-label=if title.is_empty() { "Untitled".to_string() } else { title.clone() }>
-                    <span class="self-start text-[48px] leading-[1.1] font-semibold tracking-[-0.72px]">{page_icon(&s(&p, "icon"), "", 48)}</span>
-                    <h1 class="text-[48px] leading-[1.1] font-semibold tracking-[-0.72px] text-fg">{if title.is_empty() { "Untitled".to_string() } else { title.clone() }}</h1>
-                    <dl class="flex flex-col gap-1.5">
-                        {prop(lucide::USERS, "Owner", match p["owner"].as_object() {
-                            Some(o) => { let nm = o["name"].as_str().unwrap_or_default().to_string(); view! { <span class="flex items-center gap-1.5 min-h-6"><Avatar name=nm.clone() size=24 /><span class="text-xs leading-[1.5] text-fg">{nm}</span></span> }.into_any() }
-                            None => view! { <span class="text-faint">"—"</span> }.into_any(),
-                        })}
-                        {prop(lc::SQUARE_CHECK, "Status", match status.as_deref() {
-                            Some(st) => { let (l, tone) = match st { "IN_REVIEW" => ("In review", "tag-warning"), "APPROVED" => ("Approved", "tag-done"), _ => ("Draft", "tag-new") };
-                                view! { <span class=format!("{tone} font-medium leading-[1.3] py-0.5")>{l}</span> }.into_any() }
-                            None => view! { <span class="text-xs text-faint">"—"</span> }.into_any(),
-                        })}
-                        {prop(lucide::KANBAN, "Project", match p["board"].as_object() {
-                            Some(bd) => { let (bid, bname) = (bd["id"].as_str().unwrap_or_default().to_string(), bd["name"].as_str().unwrap_or_default().to_string()); view! {
-                                <A href=format!("/boards/{bid}") attr:class="flex items-center gap-1.5 rounded bg-surface-2 px-2 py-[3px] text-xs leading-[1.3] font-medium text-fg hover:bg-hover">
-                                    <Svg html=lucide(lucide::KANBAN, "size-3 text-brand-text") />{bname}
-                                </A>
-                            }.into_any() },
-                            None => view! { <span class="text-xs text-faint">"—"</span> }.into_any(),
-                        })}
-                        {prop(lc::LINK_2, "Linked tasks", {
-                            let total = linked.len();
-                            view! {
-                                <div class="relative flex flex-wrap items-center gap-1.5">
-                                    {move || linked.iter().take(if all_tasks.get() { 50 } else { 1 }).map(|t| { let (href, tt) = (s(t, "href"), s(t, "title")); view! {
-                                        <span class="flex items-center rounded bg-surface-2">
-                                            <A href=href attr:class="flex items-center gap-1.5 px-2 py-[3px] text-xs leading-[1.3] font-medium text-fg hover:underline"><Svg html=lucide(lc::SQUARE_CHECK, "size-3 text-brand-text") />{tt}</A>
-                                        </span>
-                                    }}).collect_view()}
-                                    {move || (total > 1 && !all_tasks.get()).then(|| view! { <button type="button" on:click=move |_| all_tasks.set(true) class="text-xs leading-[1.5] text-faint hover:text-fg">{format!("+{}", total - 1)}</button> })}
-                                    {(total == 0).then(|| view! { <span class="text-xs text-faint">"—"</span> })}
-                                </div>
-                            }.into_any()
-                        })}
-                        {prop(lucide::HASH, "Tags", if tags.is_empty() { view! { <span class="text-xs text-faint">"—"</span> }.into_any() } else {
-                            view! { <span class="flex flex-wrap items-center gap-1.5 min-h-6">{tags.into_iter().enumerate().map(|(i, t)| view! {
-                                <span class=if i == 0 { "tag-progress font-medium leading-[1.3] py-0.5" } else { "tag-new font-medium leading-[1.3] py-0.5" }>{t.as_str().unwrap_or_default().to_string()}</span>
-                            }).collect_view()}</span> }.into_any()
-                        })}
-                        {prop(lucide::CLOCK, "Last edited", view! { <span class="text-xs leading-[1.5] text-muted">{format!("{} · {} · version {versions}", s(&last, "name"), when(&s(&last, "at")))}</span> }.into_any())}
-                    </dl>
-                    <div class="h-px bg-line"></div>
-                    {empty.then(|| view! { <p class="text-base text-faint">"This page is empty."</p> })}
-                    {rendered}
-                </article>
-            </div>
-            {move || moving.get().then(|| view! { <MoveModal page_id=page_id.clone() close=Callback::new(move |_| moving.set(false)) /> })}
-        </div>
-    }
-}
 
 /// More → Move to… (MoveModal.tsx).
 #[component]

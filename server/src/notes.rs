@@ -1,6 +1,6 @@
 //! Notes, part 1: sidebar, Home, spaces, Trash, Updates, Templates, search, and the page and space actions
 //! (src/lib/notes/access.ts, queries.ts, blocks.ts, templates.ts and src/lib/actions/notes.ts).
-//! A page's content is served read-only here; the editor, comments, sharing and history come next.
+//! Editing a page, comments, sharing and history are in notes_edit.rs (part 2).
 //!
 //! Who can see what (access.ts): private spaces are their owner's only; owners of the workspace open every other
 //! page with full access; a space gives its member row's level, else its general access; a page inherits its
@@ -14,6 +14,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use crate::notes_inline::{inline_tokens, Tok};
+
+#[path = "notes_edit.rs"]
+pub mod edit;
 
 const TRASH_DAYS: i64 = 30;
 const NO_PAGE: &str = "You don’t have access to this page";
@@ -596,6 +599,12 @@ pub async fn page(State(state): State<Shared>, me: Me, Path(id): Path<String>) -
         else if r.page.access == "RESTRICTED" { format!("Restricted · {} {} · {shared}", levels.len(), if levels.len() == 1 { "person" } else { "people" }) }
         else { format!("{} space · {can_edit} can edit · {shared}", r.space.name) };
 
+    let space_client: Option<(Option<String>,)> = match &r.space.board_id { Some(b) => sqlx::query_as(r#"select client from "Board" where id = $1"#).bind(b).fetch_optional(db).await?, None => None };
+    let page_client: Option<(Option<String>,)> = match &board_id { Some(b) => sqlx::query_as(r#"select client from "Board" where id = $1"#).bind(b).fetch_optional(db).await?, None => None };
+    let client = space_client.and_then(|c| c.0).or(page_client.and_then(|c| c.0));
+    let share = edit::share_info(db, &v, &r, client_shared, client).await?;
+    let threads = edit::threads(db, &r.page.id).await?;
+
     let mut crumbs = vec![if r.space.is_private { json!({ "label": "🔒 Private", "href": "/notes" }) } else { json!({ "label": format!("{} {}", r.space.icon, r.space.name), "href": format!("/notes/s/{}", r.space.id) }) }];
     for a in &r.chain[..r.chain.len() - 1] { crumbs.push(json!({ "label": a.title_or(), "href": format!("/notes/p/{}", a.id) })); }
 
@@ -607,7 +616,7 @@ pub async fn page(State(state): State<Shared>, me: Me, Path(id): Path<String>) -
         "lastEdit": { "name": name(&r.page.updated_by).unwrap_or_else(|| "Someone".into()), "at": iso(r.page.updated_at) },
         "linkedTasks": linked.into_iter().map(|(id, title, b)| json!({ "id": id, "title": title, "href": format!("/boards/{b}?task={id}") })).collect::<Vec<_>>(),
         "versions": versions, "comments": comments, "favorite": favorite.is_some(), "level": lv_name(r.level), "embeds": embeds,
-        "crumbs": crumbs, "badge": badge, "spaceId": r.space.id, "isPrivate": r.space.is_private,
+        "crumbs": crumbs, "badge": badge, "spaceId": r.space.id, "isPrivate": r.space.is_private, "share": share, "threads": threads,
     })))
 }
 

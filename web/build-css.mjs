@@ -1,5 +1,5 @@
-// Builds style.css for the Rust web app from the same src/app/globals.css the Next.js app uses, so tokens,
-// components and utilities are identical. Tailwind scans only the Rust sources (class names live in the views).
+// Builds style.css for the Rust web app from globals.css (a copy of the Next.js app's src/app/globals.css), so
+// tokens, components and utilities are identical. Tailwind scans only the Rust sources (class names live in the views).
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,8 +7,7 @@ import postcss from "postcss";
 import tailwind from "@tailwindcss/postcss";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(here, "../..");
-const from = path.join(root, "src/app/globals.css");
+const from = path.join(here, "globals.css");
 let css = readFileSync(from, "utf8");
 if (!css.includes('@import "tailwindcss";')) throw new Error("globals.css no longer starts with @import \"tailwindcss\"");
 css = css.replace('@import "tailwindcss";', `@import "tailwindcss" source(none);\n@source "${path.join(here, "src")}";`);
