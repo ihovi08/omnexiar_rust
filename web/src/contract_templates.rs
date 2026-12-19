@@ -19,9 +19,15 @@ const LEGAL_ADDRESS_1: &str = "Suite A, 82 James Carter Road";
 #[derive(Clone, Copy)]
 struct TplData(RwSignal<Option<Value>>);
 
+thread_local! {
+    /// Branding saved since the page data was loaded, by template id. Saving branding doesn't reload the page (that
+    /// would drop unsaved template text); a reload brings the server's copy and clears this.
+    static SAVED_BRANDING: std::cell::RefCell<std::collections::HashMap<String, Value>> = Default::default();
+}
+
 async fn refetch(data: RwSignal<Option<Value>>, t: ui::Toasts) {
     match api::get::<Value>("/api/contract-templates").await {
-        Ok(v) => { data.try_set(Some(v)); }
+        Ok(v) => { SAVED_BRANDING.with(|m| m.borrow_mut().clear()); data.try_set(Some(v)); }
         Err(e) => if !e.signed_out() { t.error(e.error) },
     }
 }
@@ -499,28 +505,22 @@ fn simple_preview(body: &str, brand: &Value) -> impl IntoView {
     }
 }
 
-/// The template's logo and page template (TemplateBranding). Uploads come with the PDF tools.
+/// The template's logo and page template (TemplateBranding): saved straight away; locked for every contract made from it.
 fn template_branding(tv: Value) -> impl IntoView {
-    let logo = tv["branding"]["logo"]["name"].as_str().map(String::from);
-    let letter = tv["branding"]["letterhead"]["name"].as_str().map(String::from);
-    let row = |label: &'static str, icon: &'static str, value: Option<String>, empty: &'static str| view! {
-        <div class="flex flex-col gap-2">
-            <span class="text-xs leading-[1.5] text-muted">{label}</span>
-            <div class="flex items-center gap-3 rounded-xl border border-hover bg-surface-2 p-3">
-                <span class="size-9 shrink-0 rounded-md bg-white grid place-items-center"><Svg html=lucide(icon, "size-4 text-ink/50") /></span>
-                <span class="flex-1 min-w-0 text-sm leading-[1.5] font-semibold truncate">{value.unwrap_or(empty.to_string())}</span>
-            </div>
-        </div>
-    };
+    let id = s(&tv, "id");
+    let value = RwSignal::new(SAVED_BRANDING.with(|m| m.borrow().get(&id).cloned()).unwrap_or_else(|| tv["branding"].clone()));
+    let busy = RwSignal::new(false);
+    let id2 = id.clone();
+    let keep = Callback::new(move |v: Value| SAVED_BRANDING.with(|m| { m.borrow_mut().insert(id2.clone(), v); }));
+    let change = super::branding::save_now(value, busy, format!("/api/contract-templates/{id}/branding"), "Template branding saved", Some(keep));
     view! {
         <section class="card p-5 flex flex-col gap-4" aria-labelledby="tpl-branding-title">
             <div>
                 <h2 id="tpl-branding-title" class="text-base leading-[1.4] font-semibold">"Branding"</h2>
                 <p class="text-xs leading-[1.5] text-muted">"Shown on every page of the PDF and on the signing page."</p>
             </div>
-            {row("Logo", lucide::FILE_TEXT, logo, "No logo · uses the trading name’s")}
-            {row("Page template", lucide::FILE_TEXT, letter, "No page template")}
-            <p class="text-xs leading-[1.5] text-muted">"Every contract made from this template uses this logo and page template. Senders can’t change them. Uploading a logo or page template isn’t in the Rust build yet."</p>
+            {super::branding::brand_rows(value, change, false, busy.into(), true, false, None)}
+            <p class="text-xs leading-[1.5] text-muted">"Every contract made from this template uses this logo and page template. Senders can’t change them."</p>
         </section>
     }
 }

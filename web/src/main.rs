@@ -73,6 +73,7 @@ fn App() -> impl IntoView {
                 <Route path=path!("/contracts/templates") view=|| view! { <Shell><contracts::templates::TemplatesPage /></Shell> } />
                 <Route path=path!("/contracts/:id/edit") view=|| view! { <Shell><contracts::editor::EditContract /></Shell> } />
                 <Route path=path!("/contracts/:id") view=|| view! { <Shell><contracts::ContractPage /></Shell> } />
+                <Route path=path!("/settings/invoicing") view=|| view! { <Shell><contracts::branding::InvoicingSettings /></Shell> } />
             </Routes>
         </Router>
     }

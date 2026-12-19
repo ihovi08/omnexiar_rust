@@ -90,6 +90,10 @@ struct Outfit { face: ttf_parser::Face<'static>, upem: f64, used: BTreeMap<u16, 
 pub struct Img { id: ObjectId, name: String, pub width: f64, pub height: f64, src: Option<String> }
 #[derive(Clone)]
 pub struct Form { id: ObjectId, name: String, bbox: [f64; 4] }
+impl Form {
+    /// Width and height of the page it came from.
+    pub fn size(&self) -> (f64, f64) { ((self.bbox[2] - self.bbox[0]).abs().max(1.0), (self.bbox[3] - self.bbox[1]).abs().max(1.0)) }
+}
 
 pub struct RecPage { pub ops: Vec<Value>, pub letterhead: bool }
 

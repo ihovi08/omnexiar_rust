@@ -132,7 +132,8 @@ pub(crate) fn files_of(logo: &Option<String>, logo_name: &Option<String>, letter
     (l, ln, p, pn)
 }
 pub(crate) fn has_files(f: &Files) -> bool { f.0.is_some() || f.2.is_some() }
-pub(crate) fn files_view(f: &Files) -> Value { json!({ "logo": f.1.as_ref().map(|n| json!({ "name": n })), "letterhead": f.3.as_ref().map(|n| json!({ "name": n })) }) }
+/// toView(): signed references the browser can send back (branding.rs).
+pub(crate) fn files_view(secret: &[u8], f: &Files) -> Value { super::branding::files_view(secret, f) }
 
 /// getWorkspaceBranding(): Settings → contract branding (WorkspaceSetting "contractBranding").
 pub(crate) async fn workspace_files(db: &sqlx::PgPool) -> Result<Files, ApiError> {
@@ -272,7 +273,7 @@ pub async fn new_data(State(state): State<Shared>, me: Me, Query(q): Query<NewQ>
         "templates": templates.iter().map(|t| json!({ "id": t.0, "name": t.1 })).collect::<Vec<_>>(),
         "variables": variables, "folders": folders, "clients": clients, "me": { "name": me.name, "email": email },
         "initialClientId": client.filter(|c| clients.iter().any(|x| x["id"] == *c)), "newClient": client == Some("new"), "noClient": client == Some("none"),
-        "trading": trading_data(db).await?, "branding": files_view(&files), "brandingLocked": locked,
+        "trading": trading_data(db).await?, "branding": files_view(&state.secret, &files), "brandingLocked": locked,
         "initial": {
             "id": null, "title": title, "body": body, "sequential": true, "folderId": folder,
             "signers": [{ "name": me.name, "email": email }, { "name": "", "email": "" }], "tradingNameId": null,
@@ -293,7 +294,7 @@ pub async fn edit_data(State(state): State<Shared>, me: Me, Path(id): Path<Strin
     let signers = signers_of(db, &id).await?;
     Ok(Json(json!({
         "templateId": null, "picked": null, "templates": null, "variables": [], "folders": folder_paths(db).await?, "clients": null, "me": null,
-        "trading": trading_data(db).await?, "branding": files_view(&files), "brandingLocked": locked,
+        "trading": trading_data(db).await?, "branding": files_view(&state.secret, &files), "brandingLocked": locked,
         "initial": {
             "id": c.id, "title": c.title, "body": c.body, "sequential": c.sequential, "folderId": c.folder_id,
             "signers": signers.iter().map(|s| json!({ "name": s.name, "email": s.email })).collect::<Vec<_>>(),
@@ -395,6 +396,8 @@ pub struct SaveBody {
     id: Option<String>, #[serde(rename = "templateId")] template_id: Option<String>, title: String, body: String, sequential: bool,
     signers: Vec<SignerIn>, #[serde(rename = "folderId")] folder_id: Option<String>, #[serde(rename = "tradingNameId")] trading_name_id: Option<String>,
     layout: Option<String>, kind: Option<String>, terms: Option<Value>,
+    /// Signed references from the upload route; absent = keep (edit) / workspace default (new). Ignored when the template locks branding.
+    branding: Option<super::branding::BrandIn>,
 }
 
 /// resolveTerms(): kind + terms → the stored columns (terms only for kinds that have them).
@@ -460,7 +463,11 @@ pub async fn save(State(state): State<Shared>, me: Me, headers: HeaderMap, Json(
         // A template's branding stays locked; otherwise the draft keeps its own files.
         let tpl: Option<Tpl> = match &c.template_id { Some(t) => sqlx::query_as(&format!("{TPL_SQL} where id = $1")).bind(t).fetch_optional(db).await?, None => None };
         let locked = tpl.map(|t| files_of(&t.logo_key, &t.logo_name, &t.letter_key, &t.letter_name)).filter(has_files);
-        let f = locked.unwrap_or_else(|| files_of(&c.brand_logo_key, &c.brand_logo_name, &c.brand_letterhead_key, &c.brand_letterhead_name));
+        let f = match (locked, &b.branding) {
+            (Some(f), _) => f,
+            (None, Some(input)) => super::branding::files_from_input(&state.secret, input)?,
+            (None, None) => files_of(&c.brand_logo_key, &c.brand_logo_name, &c.brand_letterhead_key, &c.brand_letterhead_name),
+        };
         let (cid, rows) = insert_signers(id.clone());
         let mut tx = db.begin().await?;
         sqlx::query(r#"delete from "Signer" where "contractId" = $1"#).bind(&cid).execute(&mut *tx).await?;
@@ -482,7 +489,12 @@ pub async fn save(State(state): State<Shared>, me: Me, headers: HeaderMap, Json(
         None => None,
     };
     let locked = tpl.as_ref().map(|t| files_of(&t.logo_key, &t.logo_name, &t.letter_key, &t.letter_name)).filter(has_files);
-    let f = match locked { Some(f) => f, None if layout.is_some() => (None, None, None, None), None => workspace_files(db).await? };
+    let f = match (locked, &b.branding) {
+        (Some(f), _) => f,
+        (None, Some(input)) => super::branding::files_from_input(&state.secret, input)?,
+        (None, None) if layout.is_some() => (None, None, None, None),
+        (None, None) => workspace_files(db).await?,
+    };
     let (cid, rows) = insert_signers(util::new_id());
     let mut tx = db.begin().await?;
     sqlx::query(r#"insert into "Contract" (id, title, body, status, sequential, "createdById", "createdAt", "templateId", "folderId", "brandLogoKey", "brandLogoName",

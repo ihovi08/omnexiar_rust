@@ -52,3 +52,14 @@ pub async fn post<T: DeserializeOwned, B: Serialize>(path: &str, body: &B) -> Re
     let r = req.send().await.map_err(|_| ApiErr::msg("Can't reach the server"))?;
     read(r, path != "/api/auth/login").await
 }
+
+/// A file as the raw request body (not multipart), so the server can cap the size while reading it.
+pub async fn post_file<T: DeserializeOwned>(path: &str, file: &web_sys::File, name_header: &str) -> Result<T, ApiErr> {
+    let req = Request::post(path)
+        .header("Content-Type", "application/octet-stream")
+        .header("x-file-name", name_header)
+        .body(wasm_bindgen::JsValue::from(file.clone()))
+        .map_err(|e| ApiErr::msg(&e.to_string()))?;
+    let r = req.send().await.map_err(|_| ApiErr::msg("Upload failed. Check your connection and try again."))?;
+    read(r, true).await
+}

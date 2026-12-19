@@ -243,7 +243,7 @@ pub(crate) fn sanitize_signature(data_url: &str, method: &str) -> Result<String,
 }
 
 /// Any PNG (palette, grey, 16-bit, with or without alpha) as 8-bit RGBA.
-fn decode_rgba(buf: &[u8]) -> Option<Rgba> {
+pub(crate) fn decode_rgba(buf: &[u8]) -> Option<Rgba> {
     let mut dec = png::Decoder::new(buf);
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = dec.read_info().ok()?;

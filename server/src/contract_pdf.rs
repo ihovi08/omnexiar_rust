@@ -843,6 +843,40 @@ pub(crate) async fn render(db: &sqlx::PgPool, id: &str, completed_at: Option<Nai
     Ok(Rendered { doc, pages, layout })
 }
 
+const SAMPLE: &str = "# Sample agreement
+
+This page shows how contracts look with your branding. The text below is placeholder text; your contract's own text is placed in the same area.
+
+## 1. Services
+The Provider will deliver the services described in the statement of work, to the standard and timeline agreed in it.
+
+## 2. Fees and payment
+Fees are fixed as agreed in the statement of work and are payable within 30 days of invoice.
+
+## 3. Confidentiality
+Each party will keep the other party's confidential information secret and use it only to perform this agreement.";
+
+/// The Branding card's "Preview" (api/contracts/branding/preview): a sample contract in the classic layout with the
+/// chosen logo and page template, as a draft preview (no certificate).
+pub(crate) fn branding_sample(company: &str, name: &str, email: &str, logo: Option<Vec<u8>>, letterhead: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    let now = crate::util::now();
+    let d = Doc {
+        id: "preview".into(), title: "Sample agreement".into(), body: SAMPLE.into(), document_hash: Some("0".repeat(64)), created_at: now,
+        completed_at: None, by_name: name.into(), by_email: email.into(),
+    };
+    let signer = |name: &str, email: &str, order: i32, org: Option<String>, team: bool| PdfSigner {
+        name: name.into(), email: email.into(), order, status: "PENDING".into(), signature_data: None, signature_type: None, signed_at: None,
+        consent_at: None, auth_method: None, auth_at: None, ip: None, user_agent: None, org, team, title: None,
+    };
+    let signers = vec![signer(name, email, 0, Some(company.to_string()), true), signer("Client signer", "client@example.com", 1, None, false)];
+    let preview = PreviewOf { signer_email: String::new(), signature_data: String::new(), at: now };
+    let (pdf, _) = build_classic(&d, &signers, &[], &SealInfo::default(), company, logo, letterhead, Some(&preview));
+    let (mut doc, _) = pdf.finish(Info { title: "Branding preview".into(), author: "Omnexiar".into(), subject: String::new(), created: now });
+    let mut out = vec![];
+    doc.save_to(&mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// pdfResponse(): "{title}-{id tail}-signed.pdf" as a download.
 pub(crate) fn pdf_response(bytes: Vec<u8>, title: &str, id: &str, suffix: &str, inline: bool) -> axum::response::Response {
     use axum::response::IntoResponse;

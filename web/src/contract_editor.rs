@@ -532,7 +532,7 @@ fn editor(d: Value) -> impl IntoView {
     let clients = RwSignal::new(arr(&d, "clients"));
     let me = (!d["me"].is_null()).then(|| (s(&d["me"], "name"), s(&d["me"], "email")));
     let trading_options = arr(&d["trading"], "options");
-    let branding = d["branding"].clone();
+    let brand = RwSignal::new(d["branding"].clone());
     let locked = b(&d, "brandingLocked");
     let simple = init["layout"].as_str() == Some("SIMPLE");
     let initial_title = s(&init, "title");
@@ -732,6 +732,8 @@ fn editor(d: Value) -> impl IntoView {
                 "folderId": Some(folder.get_untracked()).filter(|f| !f.is_empty()),
                 "signers": signers.get_untracked().iter().filter(|x| !x.0.trim().is_empty() || !x.1.trim().is_empty()).map(|x| json!({ "name": x.0, "email": x.1 })).collect::<Vec<_>>(),
                 "tradingNameId": current_trading.get_untracked()["id"], "layout": if simple { Some("SIMPLE") } else { None }, "kind": f.kind, "terms": terms,
+                // Locked branding is taken from the template on the server; don't send it.
+                "branding": if locked { Value::Null } else { super::branding::refs(&brand.get_untracked()) },
             });
             let id = match api::post::<Value, _>("/api/contracts/save", &payload).await {
                 Ok(v) => s(&v, "id"),
@@ -918,7 +920,7 @@ fn editor(d: Value) -> impl IntoView {
                     </ol>
                 </section>
 
-                {branding_card(trading_options.clone(), current_trading, trading, trading_picked, hint, branding, locked, simple, pending)}
+                {branding_card(trading_options.clone(), current_trading, trading, trading_picked, hint, brand, locked, simple, pending)}
             </div>
 
             <div class="lg:col-span-2 flex flex-wrap items-center justify-end gap-3">
@@ -1282,13 +1284,9 @@ fn type_card(form: RwSignal<Form>, change: impl Fn(Box<dyn FnOnce(&mut Form)>) +
 }
 
 #[allow(clippy::too_many_arguments)]
-fn branding_card(options: Vec<Value>, current: Memo<Value>, trading: RwSignal<Option<String>>, picked: RwSignal<bool>, hint: RwSignal<Hint>, branding: Value, locked: bool, simple: bool, busy: RwSignal<bool>) -> impl IntoView {
-    let logo = branding["logo"]["name"].as_str().map(String::from);
-    let letter = branding["letterhead"]["name"].as_str().map(String::from);
-    let clean = |n: String| n.replace('™', "");
+fn branding_card(options: Vec<Value>, current: Memo<Value>, trading: RwSignal<Option<String>>, picked: RwSignal<bool>, hint: RwSignal<Hint>, brand: RwSignal<Value>, locked: bool, simple: bool, busy: RwSignal<bool>) -> impl IntoView {
     let note = if locked { "This contract uses its template’s logo and page template. Only the template can change them." }
-        else { "Follows the client’s trading name: logo, page template and legal footer. Uploading a different logo or page template for one contract isn’t in the Rust build yet." };
-    let (logo2, letter2) = (logo.clone(), letter.clone());
+        else { "Follows the client’s trading name: logo, page template and legal footer. Change them here for this contract only." };
     view! {
         <section class="card p-5 flex flex-col gap-4" aria-labelledby="branding-title">
             <div>
@@ -1326,36 +1324,8 @@ fn branding_card(options: Vec<Value>, current: Memo<Value>, trading: RwSignal<Op
                     }).collect_view()}
                 </div>
             </fieldset>
-            <div class="flex flex-col gap-2">
-                <span class="text-xs leading-[1.5] text-muted">"Logo"</span>
-                <div class="flex flex-wrap items-center gap-3 rounded-xl border border-hover bg-surface-2 p-3">
-                    <span class="size-9 shrink-0 rounded-md bg-white grid place-items-center overflow-hidden">{move || brand_mark(&current.get(), 36, "rounded-[10px]")}</span>
-                    <span class="flex-1 min-w-[140px] flex flex-col">
-                        <span class="text-sm leading-[1.5] font-semibold truncate">{move || logo.clone().unwrap_or_else(|| { let c = current.get(); c["logoName"].as_str().map(String::from).unwrap_or(s(&c, "name")) })}</span>
-                        <span class="text-xs leading-[1.5] text-muted">{move || if logo2.is_some() { "PNG · this contract only".to_string() } else {
-                            let c = current.get(); format!("From {}{}", clean(s(&c, "name")), if c["logoName"].is_string() { " · PNG" } else { "" }) }}</span>
-                    </span>
-                    {locked.then(|| view! { <span aria-label="Locked by the template"><Svg html=lucide(ui::lucide::LOCK, "size-4 text-muted shrink-0") /></span> })}
-                </div>
-            </div>
-            <div class="flex flex-col gap-2">
-                <span class="text-xs leading-[1.5] text-muted">"Page template"</span>
-                <div class="flex flex-wrap items-center gap-3 rounded-xl border border-hover bg-surface-2 p-3">
-                    {if letter.is_none() && simple {
-                        view! { <span class="h-10 w-8 shrink-0 rounded-sm bg-white flex flex-col gap-[3px] p-1" aria-hidden="true">
-                            <span class="h-[3px] w-full rounded-[1px] bg-[#1268DC]"></span>
-                            {[100, 80, 100, 60, 90].into_iter().map(|w| view! { <span class="h-[2px] rounded-[1px] bg-[#C9CED6]" style=format!("width: {w}%")></span> }).collect_view()}
-                        </span> }.into_any()
-                    } else {
-                        view! { <span class="h-10 w-8 shrink-0 rounded-sm bg-white grid place-items-center"><Svg html=lucide(ui::lucide::FILE_TEXT, if letter.is_some() { "size-4 text-brand" } else { "size-4 text-ink/40" }) /></span> }.into_any()
-                    }}
-                    <span class="flex-1 min-w-[140px] flex flex-col">
-                        <span class="text-sm leading-[1.5] font-semibold truncate">{move || match &letter2 { Some(n) => n.clone(), None if simple => format!("Simple · {}", clean(s(&current.get(), "name"))), None => "No page template".into() }}</span>
-                        <span class="text-xs leading-[1.5] text-muted">{if letter.is_some() { "PDF · A4" } else if simple { "Default · A4" } else { "PDF, up to 5 MB" }}</span>
-                    </span>
-                    {locked.then(|| view! { <span aria-label="Locked by the template"><Svg html=lucide(ui::lucide::LOCK, "size-4 text-muted shrink-0") /></span> })}
-                </div>
-            </div>
+            {super::branding::brand_rows(brand, Callback::new(move |v| brand.set(v)), locked, busy.into(), false, false,
+                Some(super::branding::Trading { current, simple, mark: |o| brand_mark(o, 36, "rounded-[10px]").into_any() }))}
             <p class="text-xs leading-[1.5] text-muted">{note}</p>
         </section>
     }

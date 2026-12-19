@@ -42,7 +42,7 @@ pub async fn page(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
         "id": t.id, "name": t.name, "body": t.body, "status": t.status, "version": t.version, "usedCount": t.used,
         "updatedAt": fmt(t.updated_at, "%-d %b"), "publishedBy": name_of(&t.published_by), "updatedBy": name_of(&t.updated_by.clone().or(Some(t.created_by.clone()))),
         "clauseIds": links.iter().filter(|l| l.0 == t.id).map(|l| l.1.clone()).collect::<Vec<_>>(),
-        "branding": files_view(&files_of(&t.logo_key, &t.logo_name, &t.letter_key, &t.letter_name)),
+        "branding": files_view(&state.secret, &files_of(&t.logo_key, &t.logo_name, &t.letter_key, &t.letter_name)),
         "isDefault": t.is_default, "layout": if t.layout.as_deref() == Some("SIMPLE") { Some("SIMPLE") } else { None }, "kind": as_kind(t.kind.as_deref()),
     })).collect();
     let clauses: Vec<(String, String, String, String, i32)> = sqlx::query_as(r#"select id, title, category, body, version from "ContractClause" where "archivedAt" is null order by category, title"#).fetch_all(db).await?;

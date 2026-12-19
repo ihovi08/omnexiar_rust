@@ -2,7 +2,7 @@
 //! ContractActions.tsx, ContractBanners.tsx, DocumentBody.tsx). Figma: Contracts — Folders; contract detail
 //! 2481:18680 sent · 18899 declined · 19131 voided · 2029:1980 completed / scope warning.
 //! The editor and change requests are in contract_editor.rs, templates in contract_templates.rs, bulk send in
-//! contract_bulk.rs, the public Verify page in verify.rs and the signing page in sign.rs.
+//! contract_bulk.rs, branding uploads in contract_branding.rs, the public Verify page in verify.rs and the signing page in sign.rs.
 use crate::{api, projects::Modal, ui::{self, fill, lucide, Confirm, Prompt, Svg}};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -69,6 +69,8 @@ pub mod editor;
 pub mod templates;
 #[path = "contract_bulk.rs"]
 pub mod bulk;
+#[path = "contract_branding.rs"]
+pub mod branding;
 
 // ───────────── Contracts list ─────────────
 
