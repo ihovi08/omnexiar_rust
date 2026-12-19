@@ -9,6 +9,8 @@ mod boards;
 mod contract_doc;
 mod contract_text;
 mod contracts;
+mod finance;
+mod finance_math;
 mod planning;
 mod overview;
 mod pdf_metrics;
@@ -174,6 +176,24 @@ async fn main() {
         .route("/contracts/branding/preview", get(contracts::branding::preview))
         .route("/settings/contract-branding", get(contracts::branding::workspace).post(contracts::branding::set_workspace))
         .route("/brand/{id}/logo", get(contracts::branding::trading_logo))
+        .route("/finance", get(finance::page))
+        .route("/finance/invoices/{id}", get(finance::editor))
+        .route("/invoices", post(finance::actions::create))
+        .route("/invoices/export", get(finance::pdf::export))
+        .route("/invoices/{id}", post(finance::actions::save))
+        .route("/invoices/{id}/pdf", get(finance::pdf::invoice))
+        .route("/invoices/{id}/hours", post(finance::actions::add_hours))
+        .route("/invoices/{id}/sent", post(finance::actions::mark_sent))
+        .route("/invoices/{id}/reminders", post(finance::actions::reminders))
+        .route("/invoices/{id}/payments", post(finance::actions::record_payment))
+        .route("/invoices/{id}/paid", post(finance::actions::mark_paid))
+        .route("/invoices/{id}/unpaid", post(finance::actions::undo_paid))
+        .route("/invoices/{id}/void", post(finance::actions::void))
+        .route("/invoices/{id}/credit", post(finance::actions::credit))
+        .route("/invoices/{id}/discard", post(finance::actions::discard))
+        .route("/invoices/{id}/duplicate", post(finance::actions::duplicate))
+        .route("/invoice-payments/{id}/delete", post(finance::actions::remove_payment))
+        .route("/credit-notes/{id}/pdf", get(finance::pdf::credit_note))
         .route("/contract-templates/{id}/clauses/insert", post(contracts::templates::insert_clause))
         .route("/contract-templates/{id}/clauses/remove", post(contracts::templates::remove_clause))
         .route("/contract-clauses/save", post(contracts::templates::save_clause))

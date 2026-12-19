@@ -7,6 +7,10 @@ mod contracts;
 #[path = "../../server/src/contract_text.rs"]
 mod contract_text;
 mod fill;
+mod finance;
+#[allow(dead_code)]
+#[path = "../../server/src/finance_math.rs"]
+mod finance_math;
 mod icons;
 mod notes;
 #[path = "../../server/src/notes_inline.rs"]
@@ -73,6 +77,8 @@ fn App() -> impl IntoView {
                 <Route path=path!("/contracts/templates") view=|| view! { <Shell><contracts::templates::TemplatesPage /></Shell> } />
                 <Route path=path!("/contracts/:id/edit") view=|| view! { <Shell><contracts::editor::EditContract /></Shell> } />
                 <Route path=path!("/contracts/:id") view=|| view! { <Shell><contracts::ContractPage /></Shell> } />
+                <Route path=path!("/finance") view=|| view! { <Shell><finance::FinancePage /></Shell> } />
+                <Route path=path!("/finance/invoices/:id") view=|| view! { <Shell><finance::editor::InvoiceEditorPage /></Shell> } />
                 <Route path=path!("/settings/invoicing") view=|| view! { <Shell><contracts::branding::InvoicingSettings /></Shell> } />
             </Routes>
         </Router>

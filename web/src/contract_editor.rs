@@ -351,7 +351,7 @@ enum Choice { Existing { client: Option<String>, signers: Vec<String> }, New { n
 fn new_client_choice() -> Choice { Choice::New { name: String::new(), people: vec![Person { signs: true, ..blank_person() }, blank_person()], country: "GB".into() } }
 
 /// ClientPicker: a button that opens a searchable list (↑ ↓ to move, Enter to pick, Esc to close).
-fn client_picker(clients: Signal<Vec<Value>>, value: Signal<Option<String>>, pick: Callback<String>) -> impl IntoView {
+pub(crate) fn client_picker(id: &'static str, clients: Signal<Vec<Value>>, value: Signal<Option<String>>, pick: Callback<String>) -> impl IntoView {
     let open = RwSignal::new(false);
     let q = RwSignal::new(String::new());
     let active = RwSignal::new(0usize);
@@ -378,7 +378,7 @@ fn client_picker(clients: Signal<Vec<Value>>, value: Signal<Option<String>>, pic
     let current = move || clients.get().into_iter().find(|c| Some(s_of(c, "id")) == value.get()).map(|c| s_of(&c, "name"));
     view! {
         <div class="relative">
-            <button id="cc-client" type="button" class="input flex items-center gap-2 text-left" aria-haspopup="listbox" aria-expanded=move || open.get().to_string()
+            <button id=id type="button" class="input flex items-center gap-2 text-left" aria-haspopup="listbox" aria-expanded=move || open.get().to_string()
                 on:click=move |_| open.update(|o| *o = !*o)>
                 <span class="flex-1 min-w-0 truncate">{move || current().unwrap_or("Choose a client".into())}</span>
                 <Svg html=lucide(ui::lucide::CHEVRON_DOWN, "size-4 shrink-0") />
@@ -386,9 +386,9 @@ fn client_picker(clients: Signal<Vec<Value>>, value: Signal<Option<String>>, pic
             {move || open.get().then(|| view! {
                 <div class="fixed inset-0 z-[60]" on:mousedown=move |_| open.set(false)></div>
                 <div class="absolute left-0 right-0 top-full mt-1 z-[61] rounded-xl border border-line bg-surface shadow-elev-2 p-1.5" on:keydown=on_key>
-                    <input node_ref=search class="input" placeholder="Search clients" aria-label="Search clients" role="combobox" aria-expanded="true" aria-controls="cc-client-list"
+                    <input node_ref=search class="input" placeholder="Search clients" aria-label="Search clients" role="combobox" aria-expanded="true" aria-controls=format!("{id}-list")
                         prop:value=move || q.get() on:input=move |e| { q.set(event_target_value(&e)); active.set(0); } />
-                    <ul id="cc-client-list" role="listbox" aria-label="Clients" class="mt-1 max-h-[280px] overflow-y-auto">
+                    <ul id=format!("{id}-list") role="listbox" aria-label="Clients" class="mt-1 max-h-[280px] overflow-y-auto">
                         {move || {
                             let list = shown.get();
                             if list.is_empty() { return view! { <li class="px-3 py-2.5 text-xs text-muted">{format!("No client matches “{}”.", q.get())}</li> }.into_any(); }
@@ -425,7 +425,7 @@ fn brand_initials(name: &str) -> String {
     let s: String = name.replace(['™', '®', '©'], "").split_whitespace().take(2).filter_map(|w| w.chars().next()).map(|c| c.to_uppercase().to_string()).collect();
     if s.is_empty() { "?".into() } else { s }
 }
-fn brand_mark(o: &Value, size: u32, rounded: &str) -> impl IntoView {
+pub(crate) fn brand_mark(o: &Value, size: u32, rounded: &str) -> impl IntoView {
     let name = s_of(o, "name").to_lowercase();
     let src = if o["id"].is_null() { Some("/brand/omnexiar-symbol.svg") } else if name.starts_with("fintech den") { Some("/brand/trading/fintechden-mark.svg") }
         else if name.starts_with("rombi pixel") { Some("/brand/trading/rombipixel-mark.svg") } else { None };
@@ -1054,7 +1054,7 @@ fn client_card(clients: RwSignal<Vec<Value>>, value: RwSignal<Choice>, on_change
                 "existing" => view! {
                     {move || if clients.with(|c| c.is_empty()) {
                         view! { <p class="text-xs text-muted">"No clients yet. Switch to New client to add one with this contract."</p> }.into_any()
-                    } else { client_picker(clients.into(), existing_client.into(), pick).into_any() }}
+                    } else { client_picker("cc-client", clients.into(), existing_client.into(), pick).into_any() }}
                     {move || {
                         let current = clients.get().into_iter().find(|c| Some(s(c, "id")) == existing_client.get())?;
                         let people = arr(&current, "people");

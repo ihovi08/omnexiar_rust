@@ -481,8 +481,8 @@ pub(crate) async fn scope_of(db: &sqlx::PgPool, contract_id: &str) -> Result<Opt
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Brand {
-    id: Option<String>, kind: String, name: String, has_logo: bool, logo_key: Option<String>, colors: Colors, font: String,
-    sender_name: String, from_address: String, reply_to: Option<String>, legal_footer: String, website: Option<String>, powered_by: bool,
+    pub(crate) id: Option<String>, pub(crate) kind: String, pub(crate) name: String, has_logo: bool, pub(crate) logo_key: Option<String>, colors: Colors, font: String,
+    sender_name: String, pub(crate) from_address: String, reply_to: Option<String>, pub(crate) legal_footer: String, website: Option<String>, powered_by: bool,
 }
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct Colors { brand: String, navy: String, body: String, soft: String, line: String }
