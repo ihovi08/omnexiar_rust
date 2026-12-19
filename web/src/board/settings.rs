@@ -769,12 +769,13 @@ struct TrashItem {
 }
 
 #[component]
-fn TrashModal(board_id: String, refresh: Callback<()>, back: Callback<()>) -> impl IntoView {
+pub(super) fn TrashModal(board_id: String, refresh: Callback<()>, back: Callback<()>, #[prop(optional)] board_only: bool) -> impl IntoView {
     let items = RwSignal::new(None::<Vec<TrashItem>>);
     let pending = RwSignal::new(false);
     let t = toasts();
     spawn_local(async move {
-        let list = api::get::<Vec<TrashItem>>(&format!("/api/boards/{board_id}/project-trash")).await.unwrap_or_default();
+        let url = if board_only { format!("/api/boards/{board_id}/trash") } else { format!("/api/boards/{board_id}/project-trash") };
+        let list = api::get::<Vec<TrashItem>>(&url).await.unwrap_or_default();
         items.try_set(Some(list));
     });
     view! {

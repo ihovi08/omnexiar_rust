@@ -57,6 +57,8 @@ struct ViewState {
 
 mod timeline;
 mod settings;
+mod menu;
+use menu::BoardMenu;
 
 /// Sets or clears one query parameter without a navigation, keeping the others (view, task).
 fn replace_query(key: &str, val: Option<&str>) {
@@ -327,10 +329,12 @@ pub fn BoardPage() -> impl IntoView {
     provide_context(actions);
     let settings_open = RwSignal::new(false);
     provide_context(SettingsOpen(settings_open));
+    provide_context(menu::TrashOpen(RwSignal::new(None)));
     view! {
         {move || settings_open.get().then(|| view! {
             <settings::ProjectSettings board_id=id() refresh=refresh close=Callback::new(move |_| settings_open.set(false)) />
         })}
+        <menu::TrashHost refresh=refresh />
         {move || open.get().map(|tid| view! {
             <TaskDrawer task_id=tid users=users board_editable=editable close=Callback::new(move |_| set_open(None)) changed=refresh actions=actions />
         })}
@@ -436,7 +440,7 @@ fn ProjectView(page: Page, refresh: Callback<()>, state: ViewState) -> impl Into
     };
     let active = board.as_ref().map(|b| b.id.clone()).unwrap_or_default();
     let project_id = project.id.clone();
-    let not_here = "Not in the Rust build yet";
+    let menu_id = if active.is_empty() { project_id.clone() } else { active.clone() };
     let settings_open = expect_context::<SettingsOpen>().0;
     view! {
         <div class="h-full flex flex-col">
@@ -465,11 +469,7 @@ fn ProjectView(page: Page, refresh: Callback<()>, state: ViewState) -> impl Into
                 </nav>
                 <A href=format!("/boards/{project_id}/finances") attr:class="btn-secondary btn-sm"><Icon svg=icons::FINANCES />"Finances"</A>
                 <button type="button" aria-label="Project settings" class="btn-secondary btn-sm" on:click=move |_| settings_open.set(true)><Icon svg=icons::SETTINGS />"Project settings"</button>
-                <div class="relative">
-                    <button aria-label="Board menu" title=not_here class="size-control grid place-items-center rounded-full border transition-colors border-line hover:bg-surface-2">
-                        <span class="contents [&>svg]:size-[18px]" inner_html=icons::DOTS></span>
-                    </button>
-                </div>
+                <BoardMenu board_id=menu_id />
             </div>
             <div class="shrink-0 flex flex-col px-4 md:px-8 -mb-2">
                 <div class="relative min-w-0 -mx-4 md:-mx-8">

@@ -162,38 +162,31 @@ pub(crate) fn save_now(value: RwSignal<Value>, busy: RwSignal<bool>, path: Strin
     })
 }
 
-/// Settings → Invoicing & VAT. Only the contract branding default is in the Rust build; the invoicing and VAT rules
-/// on this page come with Finance.
+/// Settings → Invoicing & VAT → Contract branding (BrandingDefaults.tsx): the workspace default, saved straight away.
 #[component]
-pub fn InvoicingSettings() -> impl IntoView {
+pub fn BrandingDefaults() -> impl IntoView {
     let data = LocalResource::new(|| api::get::<Value>("/api/settings/contract-branding"));
     view! {
-        <div class="page space-y-8">
-            <div class="flex flex-col gap-1">
-                <h1 class="h1">"Invoicing & VAT"</h1>
-                <p class="text-xs leading-[1.5] text-muted">"Invoice numbering and VAT rules aren’t in the Rust build yet. Contract branding is below."</p>
-            </div>
-            {move || data.get().map(|r| match r {
-                Ok(d) => {
-                    let value = RwSignal::new(d["branding"].clone());
-                    let busy = RwSignal::new(false);
-                    let change = save_now(value, busy, "/api/settings/contract-branding".into(), "Contract branding saved", None);
-                    view! {
-                        <section class="flex flex-col gap-4 min-w-0 max-w-2xl" aria-labelledby="branding-title">
-                            <div class="flex flex-col gap-1">
-                                <h2 id="branding-title" class="text-base leading-[1.4] font-semibold max-md:text-[17px]">"Contract branding"</h2>
-                                <p class="text-xs leading-[1.5] text-muted max-md:text-[13px]">"Shown on every page of the PDF and on the signing page."</p>
-                            </div>
-                            <div class="rounded-xl bg-surface p-5 flex flex-col gap-4">
-                                {brand_rows(value, change, false, busy.into(), false, true, None)}
-                                <p class="text-xs leading-[1.5] text-muted">"Workspace default for contracts. New contracts use it unless the sender changes it; contracts made from a template with its own branding use the template’s. Sent contracts keep the branding they were sent with."</p>
-                            </div>
-                        </section>
-                    }.into_any()
-                }
-                Err(e) if e.signed_out() => ().into_any(),
-                Err(e) => view! { <div class="card p-6 text-sm text-muted" role="alert">{e.error}</div> }.into_any(),
-            })}
-        </div>
+        {move || data.get().map(|r| match r {
+            Ok(d) => {
+                let value = RwSignal::new(d["branding"].clone());
+                let busy = RwSignal::new(false);
+                let change = save_now(value, busy, "/api/settings/contract-branding".into(), "Contract branding saved", None);
+                view! {
+                    <section class="flex flex-col gap-4 min-w-0" aria-labelledby="branding-title">
+                        <div class="flex flex-col gap-1">
+                            <h2 id="branding-title" class="text-base leading-[1.4] font-semibold max-md:text-[17px]">"Contract branding"</h2>
+                            <p class="text-xs leading-[1.5] text-muted max-md:text-[13px]">"Shown on every page of the PDF and on the signing page."</p>
+                        </div>
+                        <div class="rounded-xl bg-surface p-5 flex flex-col gap-4">
+                            {brand_rows(value, change, false, busy.into(), false, true, None)}
+                            <p class="text-xs leading-[1.5] text-muted">"Workspace default for contracts. New contracts use it unless the sender changes it; contracts made from a template with its own branding use the template’s. Sent contracts keep the branding they were sent with."</p>
+                        </div>
+                    </section>
+                }.into_any()
+            }
+            Err(e) if e.signed_out() => ().into_any(),
+            Err(e) => view! { <div class="card p-6 text-sm text-muted" role="alert">{e.error}</div> }.into_any(),
+        })}
     }
 }

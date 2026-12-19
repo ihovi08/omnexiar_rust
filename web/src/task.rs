@@ -680,6 +680,50 @@ fn chip(on: bool) -> &'static str {
     }
 }
 
+/// A file being attached to the next comment (POST /api/boards/comment-files).
+#[derive(Clone)]
+struct Pending { key: u32, name: String, uploading: bool, error: Option<String>, id: Option<String> }
+
+/// Uploads up to 10 files for the comment composer; each shows as a chip while it uploads.
+fn upload_files(task_id: &str, pending: RwSignal<Vec<Pending>>, seq: RwSignal<u32>, list: Vec<web_sys::File>) {
+    for file in list.into_iter().take(10) {
+        let key = seq.get_untracked();
+        seq.set(key + 1);
+        let name = file.name();
+        pending.update(|p| p.push(Pending { key, name: name.clone(), uploading: true, error: None, id: None }));
+        let url = format!("/api/boards/comment-files?taskId={}", js_sys::encode_uri_component(task_id));
+        spawn_local(async move {
+            let res = match gloo_net::http::Request::post(&url)
+                .header("X-File-Name", &String::from(js_sys::encode_uri_component(&name)))
+                .header("Content-Type", "application/octet-stream")
+                .body(file)
+            {
+                Ok(r) => r.send().await.ok(),
+                Err(_) => None,
+            };
+            let done: Result<(String, String), String> = match res {
+                None => Err("The connection dropped.".into()),
+                Some(r) => {
+                    let status = r.status();
+                    let v: Value = r.json().await.unwrap_or(Value::Null);
+                    match (status, v["id"].as_str()) {
+                        (201, Some(id)) => Ok((id.to_string(), v["name"].as_str().unwrap_or(&name).to_string())),
+                        _ => Err(v["error"].as_str().unwrap_or("Upload failed").to_string()),
+                    }
+                }
+            };
+            pending.try_update(|p| if let Some(x) = p.iter_mut().find(|x| x.key == key) {
+                x.uploading = false;
+                match done { Ok((id, n)) => { x.id = Some(id); x.name = n; } Err(e) => x.error = Some(e) }
+            });
+        });
+    }
+}
+
+fn file_list(l: Option<web_sys::FileList>) -> Vec<web_sys::File> {
+    l.map(|l| (0..l.length()).filter_map(|i| l.get(i)).collect()).unwrap_or_default()
+}
+
 /// Comments / Activity / Files (TaskCommentsPanel).
 #[component]
 fn Panel<W>(d: Detail, users: Signal<Vec<User>>, write: W) -> impl IntoView
@@ -695,6 +739,11 @@ where
     let reply_to = RwSignal::new(None::<(String, String)>);
     let emoji_open = RwSignal::new(false);
     let textarea = NodeRef::<leptos::html::Textarea>::new();
+    let file_input = NodeRef::<leptos::html::Input>::new();
+    let pending = RwSignal::new(Vec::<Pending>::new());
+    let seq = RwSignal::new(0u32);
+    let dragging = RwSignal::new(false);
+    let t = toasts();
     let d = StoredValue::new(d);
     let shared = d.with_value(|d| d.shared_with.clone());
     let me = d.with_value(|d| d.me.clone());
@@ -713,11 +762,17 @@ where
         let task_id = task_id.clone();
         move || {
             let b = text.get_untracked().trim().to_string();
-            if b.is_empty() {
+            if pending.with_untracked(|p| p.iter().any(|x| x.uploading)) {
+                t.info("Wait for the files to finish uploading");
+                return;
+            }
+            let ids: Vec<String> = pending.with_untracked(|p| p.iter().filter_map(|x| x.id.clone()).collect());
+            if b.is_empty() && ids.is_empty() {
                 return;
             }
             let parent = reply_to.get_untracked().map(|r| r.0);
-            write(format!("/api/tasks/{task_id}/comments"), json!({ "body": b, "internal": !visible.get_untracked(), "parentId": parent }), false);
+            write(format!("/api/tasks/{task_id}/comments"), json!({ "body": b, "internal": !visible.get_untracked(), "parentId": parent, "attachmentIds": ids }), false);
+            pending.set(vec![]);
             text.set(String::new());
             reply_to.set(None);
             visible.set(false);
@@ -739,8 +794,29 @@ where
     };
 
     let tabs: [(&'static str, &'static str, usize); 3] = [("comments", "Comments", comment_n), ("activity", "Activity", activity_n), ("files", "Files", files_n)];
+    let up_id = StoredValue::new(task_id.clone());
+    let upload = move |list: Vec<web_sys::File>| up_id.with_value(|id| upload_files(id, pending, seq, list));
+    let remove_pending = move |key: u32| {
+        let id = pending.with_untracked(|p| p.iter().find(|x| x.key == key).and_then(|x| x.id.clone()));
+        pending.update(|p| p.retain(|x| x.key != key));
+        if let Some(id) = id {
+            spawn_local(async move { let _ = api::post::<Value, _>(&format!("/api/boards/comment-files/{id}/discard"), &json!({})).await; });
+        }
+    };
     view! {
-        <div class="md:w-[380px] shrink-0 flex flex-col bg-surface-2 border-t md:border-t-0 border-line relative">
+        <div class=move || if dragging.get() { "md:w-[380px] shrink-0 flex flex-col bg-surface-2 border-t md:border-t-0 border-line relative ring-2 ring-inset ring-focus" } else { "md:w-[380px] shrink-0 flex flex-col bg-surface-2 border-t md:border-t-0 border-line relative" }
+            on:dragover=move |e: web_sys::DragEvent| {
+                if e.data_transfer().is_some_and(|d| d.types().includes(&"Files".into(), 0)) { e.prevent_default(); dragging.set(true); }
+            }
+            on:dragleave=move |e: web_sys::DragEvent| { if e.current_target() == e.target() { dragging.set(false); } }
+            on:drop=move |e: web_sys::DragEvent| {
+                let files = file_list(e.data_transfer().and_then(|d| d.files()));
+                if files.is_empty() { return; }
+                e.prevent_default();
+                dragging.set(false);
+                tab.set("comments");
+                upload(files);
+            }>
             <div class="px-6 pt-6">
                 <div class="flex gap-4 border-b border-line" role="tablist" aria-label="Task panel">
                     {tabs.into_iter().map(|(k, label, n)| view! {
@@ -761,7 +837,7 @@ where
             <Show when=move || tab.get() == "files">
                 <div id="tp-files-panel" class="flex-1 overflow-y-auto px-6 pt-3 pb-8" role="tabpanel" aria-labelledby="tp-files">
                     {if files.is_empty() {
-                        view! { <p class="text-xs text-muted">"No files yet."</p> }.into_any()
+                        view! { <p class="text-xs text-muted">"No files yet. Drop files on the comments to attach them."</p> }.into_any()
                     } else {
                         view! { <ul class="space-y-2">{files.clone().into_iter().map(|(f, by, at)| view! { <li><FileCard f=f sub=Some(format!("{by} · {}", ui::ago(&at))) /></li> }).collect_view()}</ul> }.into_any()
                     }}
@@ -854,11 +930,35 @@ where
                             placeholder=move || if reply_to.with(|r| r.is_some()) { "Write a reply… @ to mention" } else { "Write a comment… @ to mention" }
                             aria-label=move || if reply_to.with(|r| r.is_some()) { "Write a reply" } else { "Write a comment" }
                             prop:value=text on:input=move |e| text.set(event_target_value(&e))
+                            on:paste=move |e: web_sys::ClipboardEvent| {
+                                let files = file_list(e.clipboard_data().and_then(|d| d.files()));
+                                if !files.is_empty() { e.prevent_default(); upload(files); }
+                            }
                             on:keydown={ let send = send.clone(); move |e: leptos::ev::KeyboardEvent| {
                                 if e.key() == "Enter" && !e.shift_key() { e.prevent_default(); send(); }
                                 if e.key() == "Escape" && reply_to.with_untracked(|r| r.is_some()) { e.stop_propagation(); reply_to.set(None); }
                             } }></textarea>
+                        <Show when=move || pending.with(|p| !p.is_empty())>
+                            <ul class="px-3 pb-1 flex flex-wrap gap-1.5" aria-label="Attachments">
+                                <For each=move || pending.get() key=|p| (p.key, p.uploading, p.error.is_some()) let:p>
+                                    <li class=if p.error.is_some() { "flex items-center gap-1 rounded-full border px-2 h-7 text-xs max-w-full border-delayed text-delayed" } else { "flex items-center gap-1 rounded-full border px-2 h-7 text-xs max-w-full border-line text-fg" }
+                                        title=p.error.clone().unwrap_or(p.name.clone())>
+                                        <Svg html=lucide(lucide::PAPERCLIP, "size-3 shrink-0") /><span class="truncate max-w-[160px]">{p.name.clone()}</span>
+                                        {p.uploading.then(|| view! { <span class="text-muted">"…"</span> })}
+                                        <button type="button" class="size-5 grid place-items-center rounded-full hover:bg-hover" aria-label=format!("Remove {}", p.name) on:click=move |_| remove_pending(p.key)>
+                                            <Svg html=lucide(lucide::X, "size-3") />
+                                        </button>
+                                    </li>
+                                </For>
+                            </ul>
+                        </Show>
                         <div class="flex items-center gap-0.5 px-1.5 pb-1.5 relative">
+                            <input node_ref=file_input type="file" multiple hidden on:change=move |e| {
+                                let i: web_sys::HtmlInputElement = event_target(&e);
+                                upload(file_list(i.files()));
+                                i.set_value("");
+                            } />
+                            <ToolButton label="Attach files" on_click=Callback::new(move |_| if let Some(i) = file_input.get_untracked() { i.click(); }) icon=lucide::PAPERCLIP expanded=None />
                             <ToolButton label="Mention someone" on_click=Callback::new(move |_| insert("@")) icon=lucide::AT_SIGN expanded=None />
                             <ToolButton label="Insert emoji" on_click=Callback::new(move |_| emoji_open.update(|v| *v = !*v)) icon=lucide::SMILE expanded=Some(emoji_open) />
                             <Show when=move || emoji_open.get()>
@@ -868,10 +968,10 @@ where
                                     }).collect_view()}
                                 </div>
                             </Show>
-                            <button class="ml-auto btn-primary btn-sm" disabled=move || text.with(|t| t.trim().is_empty())>"Send"</button>
+                            <button class="ml-auto btn-primary btn-sm" disabled=move || text.with(|t| t.trim().is_empty()) && !pending.with(|p| p.iter().any(|x| x.id.is_some()))>"Send"</button>
                         </div>
                     </div>
-                    <p class="text-xs leading-[1.5] text-muted">"Enter to send · Shift + Enter new line"</p>
+                    <p class="text-xs leading-[1.5] text-muted">"Enter to send · Shift + Enter new line · drop files to attach"</p>
                 </form>
             </Show>
         </div>

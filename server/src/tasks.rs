@@ -776,6 +776,9 @@ pub struct NewComment {
     body: String,
     internal: Option<bool>,
     parent_id: Option<String>,
+    /// Uploads from POST /api/boards/comment-files (up to 10), attached when the comment is posted.
+    #[serde(default)]
+    attachment_ids: Vec<String>,
 }
 
 /// Staff, or a client user when the comment is visible to their organisation.
@@ -792,8 +795,12 @@ pub async fn add_comment(State(state): State<Shared>, me: Me, Path(id): Path<Str
     if body.body.chars().count() > 5000 {
         return Err(ApiError::bad("Keep the comment to 5,000 characters or fewer"));
     }
+    if body.attachment_ids.len() > 10 || body.attachment_ids.iter().any(|a| a.len() > 40) {
+        return Err(ApiError::bad("Invalid input"));
+    }
+    let files = body.attachment_ids.clone();
     let text = body.body.trim().to_string();
-    if text.is_empty() {
+    if text.is_empty() && files.is_empty() {
         return Ok(Json(json!({ "ok": true })));
     }
     let b = task_board(&state, &id).await?;
@@ -813,8 +820,9 @@ pub async fn add_comment(State(state): State<Shared>, me: Me, Path(id): Path<Str
     };
     let org = shared_with(&state, &b).await?;
     let internal = !(org.is_some() && body.internal == Some(false));
+    let comment_id = util::new_id();
     sqlx::query(r#"insert into "Comment" (id, "taskId", "authorId", body, "createdAt", internal, "parentId") values ($1, $2, $3, $4, $5, $6, $7)"#)
-        .bind(util::new_id())
+        .bind(&comment_id)
         .bind(&id)
         .bind(&me.id)
         .bind(&text)
@@ -823,6 +831,11 @@ pub async fn add_comment(State(state): State<Shared>, me: Me, Path(id): Path<Str
         .bind(parent.as_ref().map(|p| p.1.clone().unwrap_or(p.0.clone())))
         .execute(&state.db)
         .await?;
+    if !files.is_empty() {
+        sqlx::query(r#"update "CommentAttachment" set "commentId" = $4 where id = any($1) and "taskId" = $2 and "uploaderId" = $3 and "commentId" is null"#)
+            .bind(&files).bind(&id).bind(&me.id).bind(&comment_id).execute(&state.db).await?;
+    }
+    let text = if text.is_empty() { format!("{} file{} attached", files.len(), if files.len() == 1 { "" } else { "s" }) } else { text };
     let href = format!("/boards/{}?task={id}", b.id);
     let visible_org = if !internal && !hidden && b.archived_at.is_none() { org.as_ref().map(|o| o.0.as_str()) } else { None };
     let mentioned = audience(&state, shared::mentioned_user_ids(&state.db, &text).await?.into_iter().map(Some).collect(), visible_org).await?;

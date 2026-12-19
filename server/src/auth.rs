@@ -112,7 +112,57 @@ async fn me_from(headers: &axum::http::HeaderMap, state: &Shared) -> Result<Me, 
     }
 }
 
-pub async fn me(me: Me) -> Json<Me> { Json(me) }
+/// A signed-in client-portal user (role CLIENT) whose organisation still has access (getPortalUser). Staff routes keep
+/// using `Me`, which treats client accounts as signed out.
+#[derive(Serialize, Clone)]
+pub struct ClientMe {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub title: Option<String>,
+    #[serde(rename = "orgId")]
+    pub org_id: String,
+    #[serde(rename = "orgName")]
+    pub org_name: String,
+}
+impl FromRequestParts<Shared> for ClientMe {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut Parts, state: &Shared) -> Result<Self, ApiError> {
+        client_from(&parts.headers, state).await
+    }
+}
+
+async fn client_from(headers: &axum::http::HeaderMap, state: &Shared) -> Result<ClientMe, ApiError> {
+    let jar = CookieJar::from_headers(headers);
+    let token = jar.get(COOKIE).ok_or_else(signed_out)?;
+    let (uid, version) = read_token(&state.secret, token.value()).ok_or_else(signed_out)?;
+    let row: Option<(String, String, String, Option<String>, String, String)> = sqlx::query_as(
+        r#"select u.id, u.name, u.email, u.title, o.id, o.name from "User" u join "ClientOrg" o on o.id = u."clientOrgId"
+           where u.id = $1 and u.role = 'CLIENT' and u.active and u."sessionVersion" = $2 and (o."accessEndsAt" is null or o."accessEndsAt" > now() at time zone 'utc')"#,
+    )
+    .bind(&uid)
+    .bind(version)
+    .fetch_optional(&state.db)
+    .await?;
+    let (id, name, email, title, org_id, org_name) = row.ok_or_else(signed_out)?;
+    Ok(ClientMe { id, name, email, title, org_id, org_name })
+}
+
+/// GET /api/me — staff, or a client user (role CLIENT, with their organisation).
+pub async fn me(State(state): State<Shared>, headers: axum::http::HeaderMap) -> Result<Json<serde_json::Value>, ApiError> {
+    if let Ok(m) = me_from(&headers, &state).await {
+        // The menu needs these (lib/nav.ts navOrder): a contractor's Finance is their own invoices; Finance is for pay viewers.
+        let subk: bool = sqlx::query_scalar(r#"select exists(select 1 from "Subcontractor" where "userId" = $1 and "endedAt" is null)"#)
+            .bind(&m.id).fetch_one(&state.db).await.unwrap_or(false);
+        let see_pay = m.role == "ADMIN" || m.role == "FINANCE";
+        let mut v = serde_json::to_value(m).unwrap_or_default();
+        v["subcontractor"] = json!(subk);
+        v["seePay"] = json!(see_pay);
+        return Ok(Json(v));
+    }
+    let c = client_from(&headers, &state).await?;
+    Ok(Json(json!({ "id": c.id, "name": c.name, "role": "CLIENT", "title": c.title, "orgName": c.org_name })))
+}
 
 // ---------- sign in / out ----------
 
@@ -239,12 +289,15 @@ pub async fn login(State(state): State<Shared>, jar: CookieJar, Json(body): Json
         };
         return slow(r).await;
     };
-    // Not ported yet, so refused rather than skipped: two-factor sign-in and the client portal.
+    // Not ported yet, so refused rather than skipped: two-factor sign-in.
     if totp.is_some() {
         return ApiError::forbidden("This account uses two-factor sign-in, which the Rust preview doesn't support yet.").into_response();
     }
+    // Client accounts sign in to the portal (the same shell) while their organisation still has access.
     if role == "CLIENT" {
-        return ApiError::forbidden("The client portal isn't in the Rust preview yet.").into_response();
+        let ok: Option<(bool,)> = sqlx::query_as(r#"select (o."accessEndsAt" is null or o."accessEndsAt" > now() at time zone 'utc') from "User" u join "ClientOrg" o on o.id = u."clientOrgId" where u.id = $1"#)
+            .bind(&uid).fetch_optional(&state.db).await.ok().flatten();
+        if !ok.map(|r| r.0).unwrap_or(false) { return slow(wrong_error(MAX_FAILED)).await; }
     }
     state.logins.clear(&email);
     let _ = sqlx::query(r#"update "User" set "failedLogins" = 0, "lockedUntil" = null, "lastLoginAt" = $2 where id = $1"#)
@@ -253,9 +306,17 @@ pub async fn login(State(state): State<Shared>, jar: CookieJar, Json(body): Json
         .execute(&state.db)
         .await;
     let jar = jar.add(session_cookie(&state, make_token(&state.secret, &uid, version), SESSION_DAYS));
-    (jar, Json(json!({ "ok": true }))).into_response()
+    (jar, Json(json!({ "ok": true, "home": if role == "CLIENT" { "/dashboard" } else { "/projects" } }))).into_response()
 }
 
 pub async fn logout(State(state): State<Shared>, jar: CookieJar) -> impl IntoResponse {
     (jar.add(session_cookie(&state, String::new(), 0)), Json(json!({ "ok": true })))
+}
+
+/// Settings → change password re-issues this device's session at the new version; sign out everywhere clears it.
+pub(crate) fn issue_session(state: &Shared, jar: CookieJar, uid: &str, version: i32) -> CookieJar {
+    jar.add(session_cookie(state, make_token(&state.secret, uid, version), SESSION_DAYS))
+}
+pub(crate) fn clear_session(state: &Shared, jar: CookieJar) -> CookieJar {
+    jar.add(session_cookie(state, String::new(), 0))
 }

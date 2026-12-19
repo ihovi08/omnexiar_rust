@@ -11,6 +11,18 @@ use serde_json::{json, Value};
 
 #[path = "finance_editor.rs"]
 pub mod editor;
+#[path = "finance_profit.rs"]
+pub mod profit;
+#[path = "finance_budgets.rs"]
+pub mod budgets;
+#[path = "finance_staff.rs"]
+pub mod staff;
+#[path = "finance_payroll.rs"]
+pub mod payroll;
+#[path = "finance_bills.rs"]
+pub mod bills;
+#[path = "finance_expenses.rs"]
+pub mod expenses;
 
 pub(crate) fn s(v: &Value, k: &str) -> String { v[k].as_str().unwrap_or_default().to_string() }
 pub(crate) fn b(v: &Value, k: &str) -> bool { v[k].as_bool().unwrap_or(false) }
@@ -129,6 +141,7 @@ pub fn FinancePage() -> impl IntoView {
                                 <a href="/api/invoices/export" class="btn-secondary btn-sm" rel="external" download="">"Export to Xero"</a>
                                 <button type="button" class="btn-primary btn-sm" on:click=move |_| new_open.set(true)>"New invoice"</button>
                             })}
+                            {(tab == "budgets").then(|| view! { <budgets::SetBudgetButton /> })}
                             <nav class="seg items-center overflow-x-auto" aria-label="Sections">
                                 {arr(&d, "tabs").into_iter().map(|t| {
                                     let on = s(&t, "key") == tab;
@@ -136,8 +149,13 @@ pub fn FinancePage() -> impl IntoView {
                                 }).collect_view()}
                             </nav>
                         </div>
-                        {if inv_tab {
+                        {if tab == "payroll" { view! { <payroll::PayrollTab /> }.into_any() }
+                        else if tab == "bills" { view! { <bills::BillsTab /> }.into_any() }
+                        else if tab == "expenses" { view! { <expenses::ExpensesTab /> }.into_any() }
+                        else if inv_tab {
                             view! { <InvoicesTab d=d["invoices"].clone() options=options.clone() reload=reload new_open=new_open /> }.into_any()
+                        } else if tab == "profit" { view! { <profit::ProfitTab /> }.into_any()
+                        } else if tab == "budgets" { view! { <budgets::BudgetsTab /> }.into_any()
                         } else {
                             view! {
                                 <section class="card px-6 pt-5 pb-6 flex flex-col items-center gap-2.5 text-center">
@@ -665,7 +683,7 @@ fn short(iso: &str) -> String { fm::parse_iso(iso).map(fm::d_mmm).unwrap_or_defa
 fn short_y(iso: &str) -> String { fm::parse_iso(iso).map(fm::d_mmm_y).unwrap_or_default() }
 
 #[component]
-fn NewInvoiceDialog(options: Value, close: Callback<()>) -> impl IntoView {
+pub(crate) fn NewInvoiceDialog(options: Value, close: Callback<()>) -> impl IntoView {
     let t = ui::toasts();
     let navigate = use_navigate();
     let clients = arr(&options, "clients");

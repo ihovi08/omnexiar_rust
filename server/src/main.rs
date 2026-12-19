@@ -6,11 +6,21 @@ mod auth;
 mod leave;
 mod automations;
 mod boards;
+mod chat;
+mod chat_files;
+mod chat_refs;
 mod contract_doc;
 mod contract_text;
 mod contracts;
 mod finance;
 mod finance_math;
+// Finance → Profit and Budgets.
+mod finance_profit;
+mod finance_budgets;
+mod finance_staff;
+mod finance_payroll;
+mod finance_bills;
+mod finance_expenses;
 mod planning;
 mod overview;
 mod pdf_metrics;
@@ -20,9 +30,17 @@ mod signature_clean;
 mod notes;
 mod notes_inline;
 mod people;
+mod clients;
+mod subk;
+mod portal;
+mod portfolio;
+mod comment_files;
 mod quickadd;
 mod reports;
 mod settings;
+mod settings_account;
+mod settings_money;
+mod settings_workspace;
 mod shared;
 mod sheet;
 mod tasks;
@@ -98,6 +116,52 @@ async fn main() {
         .route("/invites", post(people::create_invites))
         .route("/invites/{id}/resend", post(people::resend_invite))
         .route("/invites/{id}/revoke", post(people::revoke_invite))
+        // People → Clients (and the portal settings managers use)
+        .route("/clients", get(clients::page))
+        .route("/clients/save", post(clients::actions::save))
+        .route("/clients/{id}/rate", post(clients::actions::save_rate))
+        .route("/clients/{id}/trading", post(clients::actions::set_trading))
+        .route("/clients/{id}/contacts", post(clients::actions::add_contacts))
+        .route("/clients/{id}/invite", post(clients::actions::invite_people))
+        .route("/clients/{id}/remove-person", post(clients::actions::remove_person))
+        .route("/clients/{id}/delete-preview", get(clients::actions::delete_preview))
+        .route("/clients/{id}/delete", post(clients::actions::delete_client))
+        .route("/client-orgs", post(clients::actions::create_org))
+        .route("/client-orgs/{id}/setup", post(clients::actions::setup_org))
+        .route("/client-orgs/{id}/delete-preview", get(clients::actions::org_delete_preview))
+        .route("/client-orgs/{id}/delete", post(clients::actions::delete_org))
+        .route("/client-orgs/{id}/invite", post(clients::actions::org_invite))
+        .route("/client-orgs/{id}/access", post(clients::actions::set_access))
+        .route("/client-orgs/{id}/link", post(clients::actions::link_finance))
+        .route("/client-orgs/{id}/updates", post(clients::actions::post_update))
+        .route("/client-orgs/{id}/approval", post(clients::actions::send_for_approval))
+        .route("/client-orgs/{id}/channel", post(clients::actions::create_channel))
+        .route("/client-users/{id}/remove", post(clients::actions::remove_user))
+        .route("/client-invites/{id}/revoke", post(clients::actions::revoke_invite))
+        .route("/subcontractors", get(subk::page))
+        .route("/subcontractors/{id}", post(subk::update))
+        .route("/subcontractors/{id}/contract", post(subk::set_contract))
+        .route("/subcontractors/{id}/send", post(subk::send))
+        .route("/subcontractors/{id}/invite", post(subk::invite))
+        .route("/subcontractors/{id}/end", post(subk::end))
+        .route("/subcontractors/{id}/delete", post(subk::delete))
+        .route("/portal/overview", get(portal::overview))
+        .route("/portal/boards", get(portal::boards))
+        .route("/portal/boards/{id}", get(portal::board))
+        .route("/portal/tasks/{id}", get(portal::task))
+        .route("/portal/tasks/{id}/comments", post(portal::add_comment))
+        .route("/portal/tasks/{id}/approve", post(portal::approve))
+        .route("/portal/tasks/{id}/changes", post(portal::request_changes))
+        .route("/portal/invoices", get(portal::invoices))
+        .route("/portal/invoices/{id}/pdf", get(portal::invoice_pdf))
+        .route("/portfolio", get(portfolio::page))
+        .route("/portfolio/export", get(portfolio::export))
+        .route("/boards/comment-files", post(comment_files::upload))
+        .route("/boards/comment-files/{id}", get(comment_files::serve))
+        .route("/boards/comment-files/{id}/discard", post(comment_files::discard))
+        .route("/portal/contracts", get(portal::contracts))
+        .route("/boards/{id}/share", post(clients::actions::share_board))
+        .route("/tasks/{id}/withdraw-approval", post(clients::actions::withdraw_approval))
         .route("/notes/sidebar", get(notes::sidebar))
         .route("/notes/home", get(notes::home))
         .route("/notes/trash", get(notes::trash))
@@ -194,6 +258,38 @@ async fn main() {
         .route("/invoices/{id}/duplicate", post(finance::actions::duplicate))
         .route("/invoice-payments/{id}/delete", post(finance::actions::remove_payment))
         .route("/credit-notes/{id}/pdf", get(finance::pdf::credit_note))
+        // Finance → Profit and Budgets
+        .route("/finance/profit", get(finance_profit::tab))
+        .route("/finance/profit/export", get(finance_profit::export))
+        .route("/finance/budgets", get(finance_budgets::tab).post(finance_budgets::save))
+        .route("/finance/budgets/first", get(finance_budgets::first))
+        .route("/finance/payroll", get(finance_payroll::page))
+        .route("/payroll/rates/{id}", get(finance_payroll::rates))
+        .route("/payroll/rate", post(finance_payroll::set_rate))
+        .route("/payroll/close", post(finance_payroll::close))
+        .route("/payroll/export", get(finance_payroll::export))
+        .route("/payroll/lines/{id}/payments", post(finance_payroll::record_payment))
+        .route("/finance/bills", get(finance_bills::page))
+        .route("/bills/{id}/approve", post(finance_bills::approve))
+        .route("/bills/{id}/reject", post(finance_bills::reject))
+        .route("/bills/{id}/payments", post(finance_bills::record_payment))
+        .route("/my-invoices", get(finance_bills::mine).post(finance_bills::create))
+        .route("/my-invoices/preview", post(finance_bills::preview))
+        .route("/my-invoices/{id}", post(finance_bills::update))
+        .route("/my-invoices/{id}/delete", post(finance_bills::delete))
+        .route("/my-invoices/{id}/submit", post(finance_bills::submit))
+        .route("/subcontractor-invoices/{id}/file", get(finance_bills::file).post(finance_bills::upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024 + 64 * 1024)))
+        .route("/subcontractor-invoices/{id}/file/remove", post(finance_bills::remove_file))
+        .route("/finance/expenses", get(finance_expenses::page))
+        .route("/expenses", get(finance_expenses::mine).post(finance_expenses::create))
+        .route("/expenses/{id}", post(finance_expenses::update))
+        .route("/expenses/{id}/delete", post(finance_expenses::delete))
+        .route("/expenses/{id}/submit", post(finance_expenses::submit))
+        .route("/expenses/{id}/approve", post(finance_expenses::approve))
+        .route("/expenses/{id}/reject", post(finance_expenses::reject))
+        .route("/expenses/{id}/payments", post(finance_expenses::record_payment))
+        .route("/expenses/{id}/receipt", get(finance_expenses::receipt).post(finance_expenses::upload).layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024 + 64 * 1024)))
+        .route("/expenses/{id}/receipt/remove", post(finance_expenses::remove_receipt))
         .route("/contract-templates/{id}/clauses/insert", post(contracts::templates::insert_clause))
         .route("/contract-templates/{id}/clauses/remove", post(contracts::templates::remove_clause))
         .route("/contract-clauses/save", post(contracts::templates::save_clause))
@@ -255,6 +351,38 @@ async fn main() {
         .route("/time/submit", post(sheet::submit))
         .route("/timesheets/{id}/reopen", post(sheet::reopen))
         .route("/timesheet/export", get(sheet::export))
+        // Settings (account & security, notifications, workspace settings, invoicing, trading names, Wise, audit log)
+        .route("/settings/nav", get(settings_account::nav))
+        .route("/settings/account", get(settings_account::account))
+        .route("/settings/profile", post(settings_account::profile).layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)))
+        .route("/settings/clocks", post(settings_account::clocks))
+        .route("/settings/company", post(settings_account::save_company))
+        .route("/settings/password", post(settings_account::change_password))
+        .route("/settings/sign-out-everywhere", post(settings_account::sign_out_everywhere))
+        .route("/settings/notifications", get(settings_account::notifications).post(settings_account::save_notifications))
+        .route("/settings/notifications/pause", post(settings_account::pause))
+        .route("/settings/modules", get(settings_workspace::modules_page).post(settings_workspace::set_module))
+        .route("/settings/calendar-feeds", post(settings_workspace::set_calendar_feeds))
+        .route("/settings/assistant", post(settings_workspace::set_assistant))
+        .route("/settings/slack/disconnect", post(settings_workspace::disconnect_slack))
+        .route("/settings/integrations", get(settings_workspace::integrations_page))
+        .route("/settings/integrations/remove", post(settings_workspace::remove_key))
+        .route("/settings/integrations/model", post(settings_workspace::set_model))
+        .route("/settings/mcp", get(settings_workspace::mcp_page).post(settings_workspace::set_mcp))
+        .route("/settings/mcp/tokens", post(settings_workspace::create_token))
+        .route("/settings/mcp/tokens/{id}/revoke", post(settings_workspace::revoke_token))
+        .route("/settings/roles", get(settings_workspace::roles_page))
+        .route("/settings/approvals", get(settings_workspace::approvals_page).post(settings_workspace::save_approvals))
+        .route("/settings/time-rules", get(settings_workspace::time_rules_page).post(settings_workspace::save_time_rules))
+        .route("/settings/setup", get(settings_workspace::setup_page))
+        .route("/settings/audit", get(settings_workspace::audit_page))
+        .route("/audit/export", get(settings_workspace::audit_export))
+        .route("/settings/invoicing", get(settings_money::invoicing_page).post(settings_money::save_invoicing))
+        .route("/settings/wise", get(settings_money::wise_page).post(settings_money::save_wise))
+        .route("/settings/trading-names", get(settings_money::trading_page).post(settings_money::save_trading))
+        .route("/settings/trading-names/preset", post(settings_money::create_preset))
+        .route("/settings/trading-names/{id}/remove", post(settings_money::remove_trading))
+        .route("/settings/trading-names/{id}/check-dns", post(settings_money::check_domain))
         // Project settings
         .route("/boards/{id}/settings", get(settings::overview))
         .route("/boards/{id}/details", post(settings::update_details))
@@ -275,6 +403,31 @@ async fn main() {
         .route("/boards/{id}/automations/test", post(settings::test_automation))
         .route("/automations/{id}/enabled", post(settings::set_automation_enabled))
         .route("/automations/{id}/delete", post(settings::delete_automation))
+        // Chat
+        .route("/chat", get(chat::index))
+        .route("/chat/nav", get(chat::nav_list))
+        .route("/chat/search", get(chat::search))
+        .route("/chat/direct", post(chat::direct))
+        .route("/chat/channels", post(chat::create_channel))
+        .route("/chat/channels/{id}", get(chat::page))
+        .route("/chat/channels/{id}/poll", get(chat::poll))
+        .route("/chat/channels/{id}/older", get(chat::older))
+        .route("/chat/channels/{id}/messages", post(chat::send))
+        .route("/chat/channels/{id}/typing", post(chat::typing))
+        .route("/chat/channels/{id}/read", post(chat::read))
+        .route("/chat/channels/{id}/pin", post(chat::pin))
+        .route("/chat/channels/{id}/delete", post(chat::delete_channel))
+        .route("/chat/channels/{id}/members", get(chat::members).post(chat::add_member))
+        .route("/chat/channels/{id}/members/{user}/delete", post(chat::remove_member))
+        .route("/chat/channels/{id}/files", get(chat_files::files))
+        .route("/chat/channels/{id}/shareables", get(chat_refs::shareables))
+        .route("/chat/channels/{id}/refs", post(chat_refs::refs))
+        .route("/chat/threads/{id}", get(chat::thread))
+        .route("/chat/messages/{id}/edit", post(chat::edit))
+        .route("/chat/messages/{id}/delete", post(chat::delete_message))
+        .route("/chat/messages/{id}/react", post(chat::react))
+        .route("/chat/upload", post(chat_files::upload).layer(axum::extract::DefaultBodyLimit::max(100 * 1024 * 1024)))
+        .route("/chat/files/{id}", get(chat_files::file))
         .fallback(|| async { ApiError::not_found("Not found") });
 
     let dist = std::env::var("WEB_DIST").unwrap_or_else(|_| "web/dist".into());

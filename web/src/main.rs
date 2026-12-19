@@ -3,6 +3,13 @@
 mod api;
 mod automations;
 mod board;
+mod chat;
+mod chat_icons;
+mod chat_parts;
+mod clients;
+mod subk;
+mod portal;
+mod portfolio;
 mod contracts;
 #[path = "../../server/src/contract_text.rs"]
 mod contract_text;
@@ -20,6 +27,10 @@ mod people;
 mod projects;
 #[path = "../../server/src/quickadd.rs"]
 mod quickadd;
+mod settings;
+mod settings_icons;
+mod settings_money;
+mod settings_ws;
 mod sign;
 #[path = "../../server/src/signature_clean.rs"]
 mod signature_clean;
@@ -50,16 +61,22 @@ fn App() -> impl IntoView {
         <Router>
             <Routes fallback=|| view! { <Shell><NotPorted /></Shell> }>
                 <Route path=path!("/") view=|| view! { <Redirect path="/dashboard" /> } />
-                <Route path=path!("/dashboard") view=|| view! { <Shell><overview::Overview /></Shell> } />
+                <Route path=path!("/dashboard") view=|| view! { <Shell><portal::ClientOr page="dashboard"><overview::Overview /></portal::ClientOr></Shell> } />
                 <Route path=path!("/dashboard/reports") view=overview::ReportsRedirect />
-                <Route path=path!("/boards") view=|| view! { <Redirect path="/projects" /> } />
+                <Route path=path!("/boards") view=|| view! { <Shell><portal::ClientOr page="boards"><Redirect path="/projects" /></portal::ClientOr></Shell> } />
+                <Route path=path!("/invoices") view=|| view! { <Shell><portal::ClientOr page="invoices"><finance::bills::InvoicesRedirect /></portal::ClientOr></Shell> } />
+                <Route path=path!("/portal") view=portal::PortalRedirect />
+                <Route path=path!("/portal/*any") view=portal::PortalRedirect />
                 <Route path=path!("/login") view=Login />
                 <Route path=path!("/verify") view=verify::VerifyPage />
                 <Route path=path!("/sign/:token") view=sign::SignPage />
                 <Route path=path!("/projects") view=|| view! { <Shell><projects::Projects /></Shell> } />
-                <Route path=path!("/boards/:id") view=|| view! { <Shell><board::BoardPage /></Shell> } />
+                <Route path=path!("/boards/portfolio") view=|| view! { <Shell><portfolio::PortfolioPage /></Shell> } />
+                <Route path=path!("/boards/:id") view=|| view! { <Shell><portal::ClientOr page="board"><board::BoardPage /></portal::ClientOr></Shell> } />
                 <Route path=path!("/timesheet") view=|| view! { <Shell><times::TimesPage /></Shell> } />
                 <Route path=path!("/team") view=|| view! { <Shell><people::People /></Shell> } />
+                <Route path=path!("/team/clients") view=|| view! { <Shell><clients::ClientsPage /></Shell> } />
+                <Route path=path!("/team/subcontractors") view=|| view! { <Shell><subk::SubkPage /></Shell> } />
                 <Route path=path!("/team/planning") view=|| view! { <Redirect path="/timesheet?tab=planning&team=mine&view=months" /> } />
                 <Route path=path!("/times") view=|| view! { <Redirect path="/timesheet" /> } />
                 <ParentRoute path=path!("/notes") view=|| view! { <Shell><notes::Layout /></Shell> }>
@@ -71,7 +88,7 @@ fn App() -> impl IntoView {
                     <Route path=path!("p/:id") view=notes::PageView />
                 </ParentRoute>
                 <Route path=path!("/boards/:id/automations") view=|| view! { <Shell><automations::AutomationsPage /></Shell> } />
-                <Route path=path!("/contracts") view=|| view! { <Shell><contracts::ContractsList /></Shell> } />
+                <Route path=path!("/contracts") view=|| view! { <Shell><portal::ClientOr page="contracts"><contracts::ContractsList /></portal::ClientOr></Shell> } />
                 <Route path=path!("/contracts/new") view=|| view! { <Shell><contracts::editor::NewContract /></Shell> } />
                 <Route path=path!("/contracts/bulk") view=|| view! { <Shell><contracts::bulk::BulkSendPage /></Shell> } />
                 <Route path=path!("/contracts/templates") view=|| view! { <Shell><contracts::templates::TemplatesPage /></Shell> } />
@@ -79,7 +96,25 @@ fn App() -> impl IntoView {
                 <Route path=path!("/contracts/:id") view=|| view! { <Shell><contracts::ContractPage /></Shell> } />
                 <Route path=path!("/finance") view=|| view! { <Shell><finance::FinancePage /></Shell> } />
                 <Route path=path!("/finance/invoices/:id") view=|| view! { <Shell><finance::editor::InvoiceEditorPage /></Shell> } />
-                <Route path=path!("/settings/invoicing") view=|| view! { <Shell><contracts::branding::InvoicingSettings /></Shell> } />
+                <Route path=path!("/expenses") view=|| view! { <Shell><finance::expenses::MyExpensesPage /></Shell> } />
+                <Route path=path!("/my-invoices") view=|| view! { <Shell><finance::bills::MyInvoicesPage /></Shell> } />
+                <Route path=path!("/chat") view=|| view! { <Shell><chat::ChatIndex /></Shell> } />
+                <Route path=path!("/chat/:id") view=|| view! { <Shell><chat::ChatRoute /></Shell> } />
+                <ParentRoute path=path!("/settings") view=|| view! { <Shell><settings::Layout /></Shell> }>
+                    <Route path=path!("") view=settings::Account />
+                    <Route path=path!("notifications") view=settings::Notifications />
+                    <Route path=path!("modules") view=settings_ws::Modules />
+                    <Route path=path!("integrations") view=settings_ws::Integrations />
+                    <Route path=path!("api") view=settings_ws::Api />
+                    <Route path=path!("roles") view=settings_ws::Roles />
+                    <Route path=path!("approvals") view=settings_ws::Approvals />
+                    <Route path=path!("time-tracking") view=settings_ws::TimeTracking />
+                    <Route path=path!("audit") view=settings_ws::Audit />
+                    <Route path=path!("setup") view=settings_ws::Setup />
+                    <Route path=path!("invoicing") view=settings_money::Invoicing />
+                    <Route path=path!("trading-names") view=settings_money::TradingNames />
+                    <Route path=path!("wise") view=settings_money::Wise />
+                </ParentRoute>
             </Routes>
         </Router>
     }
@@ -89,6 +124,12 @@ fn App() -> impl IntoView {
 pub struct Me {
     pub name: String,
     pub title: Option<String>,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub subcontractor: bool,
+    #[serde(default, rename = "seePay")]
+    pub see_pay: bool,
 }
 
 pub fn initials(name: &str) -> String {
@@ -141,6 +182,21 @@ const NAV: [(&str, &str, &str); 8] = [
     ("People", "/team", icons::NAV_PEOPLE),
 ];
 
+/// navOrder() (lib/nav.ts): members get no Finance or People; a contractor's Finance is their own invoices and
+/// expenses; Finance (the company's) is for owners and Finance; People for owners, managers and Finance.
+fn nav_for(m: Option<&Me>) -> Vec<(&'static str, &'static str, &'static str)> {
+    let Some(m) = m else { return NAV.to_vec() };
+    if m.role == "CLIENT" { return portal::CLIENT_NAV.to_vec(); }
+    let people = matches!(m.role.as_str(), "ADMIN" | "MANAGER" | "FINANCE");
+    NAV.iter().filter_map(|&(label, href, icon)| match href {
+        "/finance" if m.see_pay => Some((label, href, icon)),
+        "/finance" if m.subcontractor => Some((label, "/my-invoices", icon)),
+        "/finance" => None,
+        "/team" if !people => None,
+        _ => Some((label, href, icon)),
+    }).collect()
+}
+
 #[component]
 fn Shell(children: Children) -> impl IntoView {
     let me = RwSignal::new(None::<Me>);
@@ -149,6 +205,8 @@ fn Shell(children: Children) -> impl IntoView {
     let now = RwSignal::new(0u32);
     spawn_local(async move {
         if let Ok(m) = api::get::<Me>("/api/me").await {
+            // Client accounts only reach the portal pages (lib/client-paths.ts); anything else goes to their Overview.
+            if m.role == "CLIENT" && !portal::client_page(&window().location().pathname().unwrap_or_default()) { let _ = window().location().replace("/dashboard"); }
             me.set(Some(m));
         }
     });
@@ -229,10 +287,10 @@ fn Shell(children: Children) -> impl IntoView {
             <nav aria-label="Main" class="h-14 shrink-0 bg-ink border-b border-line flex items-center gap-6 px-4 md:px-8">
                 <div class="relative h-full min-w-0">
                     <div class="flex items-center gap-1 h-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                        {NAV.into_iter().map(|(label, href, icon)| {
+                        {move || nav_for(me.get().as_ref()).into_iter().map(|(label, href, icon)| {
                             let active = move || {
                                 let p = location.pathname.get();
-                                p.starts_with(href) || (href == "/projects" && p.starts_with("/boards"))
+                                p.starts_with(href) || (href == "/projects" && p.starts_with("/boards")) || (href == "/my-invoices" && p.starts_with("/expenses"))
                             };
                             view! {
                                 <div class="h-full flex">
@@ -275,6 +333,7 @@ fn NotPorted() -> impl IntoView {
 
 #[component]
 fn Login() -> impl IntoView {
+    portal::bounce_signed_in_client();
     let email = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<api::ApiErr>);
@@ -287,7 +346,7 @@ fn Login() -> impl IntoView {
         spawn_local(async move {
             let body = json!({ "email": email.get_untracked(), "password": password.get_untracked() });
             match api::post::<Value, _>("/api/auth/login", &body).await {
-                Ok(_) => navigate("/projects", Default::default()),
+                Ok(v) => navigate(v["home"].as_str().unwrap_or("/projects"), Default::default()),
                 Err(e) => {
                     password.set(String::new());
                     error.set(Some(e));

@@ -1,8 +1,8 @@
 //! People → Members (src/app/(app)/team/page.tsx, src/components/team/TeamTable.tsx and InvitePanel.tsx).
 //! Figma People — Members 2031:2075 (table 2031:2196) and member drawer 2482:22323. Owners change role, approving
 //! manager and job title in the member dialog, reset 2FA and deactivate / reactivate accounts, and invite teammates.
-//! Clients and Contractors are built on Finance and Contracts, which aren't in the Rust build yet: their tabs show,
-//! and lead to the "not in the Rust build yet" page. Chat isn't ported, so rows have no Message button.
+//! The Clients and Contractors tabs lead to their own pages (clients.rs, subk.rs). Chat isn't ported, so rows have no
+//! Message button.
 use crate::{api, ui::{self, lucide, Confirm, Svg}, Avatar};
 use leptos::prelude::*;
 use leptos::task::spawn_local;

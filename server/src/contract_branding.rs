@@ -29,7 +29,7 @@ fn err(status: StatusCode, m: &str) -> ApiError { ApiError(status, m.into()) }
 fn upload_dir() -> std::path::PathBuf { std::path::PathBuf::from(std::env::var("UPLOAD_DIR").unwrap_or_else(|_| ".data/uploads".into())) }
 
 /// storeBytes(): a random 48-hex key that never contains user input, outside the web root, owner-only.
-fn store_bytes(bytes: &[u8]) -> std::io::Result<String> {
+pub(crate) fn store_bytes(bytes: &[u8]) -> std::io::Result<String> {
     use rand::RngCore;
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
