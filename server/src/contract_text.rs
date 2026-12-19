@@ -270,7 +270,7 @@ pub fn term_variables(kind: &str, t: &Terms) -> Vec<(String, String)> {
     v
 }
 
-pub struct Schedule { pub title: String, pub rows: Vec<[String; 3]>, pub note: String }
+pub struct Schedule { pub title: String, pub head: [&'static str; 3], pub rows: Vec<[String; 3]>, pub note: String }
 
 pub fn schedule_of(kind: &str, t: &Terms) -> Option<Schedule> {
     let cur = t.common.currency.as_str();
@@ -279,7 +279,7 @@ pub fn schedule_of(kind: &str, t: &Terms) -> Option<Schedule> {
         "MILESTONES" => {
             let ms = t.milestones.as_ref().filter(|m| !m.is_empty())?;
             Some(Schedule {
-                title: "Services and milestones".into(),
+                title: "Services and milestones".into(), head: ["Milestone", "Delivered", "Fee"],
                 rows: ms.iter().enumerate().map(|(i, m)| [format!("{} · {}", i + 1, m.title), Some(fmt_due(&m.due)).filter(|s| !s.is_empty()).unwrap_or("On delivery".into()), money(m.fee_cents, cur)]).collect(),
                 note: format!("Total {} + VAT. Each milestone is invoiced once when it's delivered. {pay}", money(milestones_total(t), cur)),
             })
@@ -298,7 +298,7 @@ pub fn schedule_of(kind: &str, t: &Terms) -> Option<Schedule> {
                 rows.push(["Payment · on delivery".into(), due, money(f.price_cents, cur)]);
             }
             let dl = if f.deadline.is_empty() { String::new() } else { format!("Deadline: {}. ", fmt_due(&f.deadline)) };
-            Some(Schedule { title: "Price and deadline".into(), rows, note: format!("{dl}Prices exclude VAT. {pay}") })
+            Some(Schedule { title: "Price and deadline".into(), head: ["Item", "Due", "Amount"], rows, note: format!("{dl}Prices exclude VAT. {pay}") })
         }
         "HOURLY" => {
             let h = t.hourly.as_ref()?;
@@ -306,7 +306,7 @@ pub fn schedule_of(kind: &str, t: &Terms) -> Option<Schedule> {
             if let Some(e) = h.estimate_hours.filter(|e| *e > 0.0) { rows.push(["Estimate".into(), if h.cap.is_empty() { "Not a cap".into() } else { "Estimate".into() }, hours(e)]); }
             if !h.cap.is_empty() { rows.push(["Cap".into(), "Not exceeded without agreement".into(), h.cap.clone()]); }
             rows.push(["Invoiced every 2 weeks from approved timesheets".into(), "Every 2 weeks".into(), "—".into()]);
-            Some(Schedule { title: "Rate and billing".into(), rows, note: format!("Hours come from approved timesheets in each pay period. Prices exclude VAT. {pay}") })
+            Some(Schedule { title: "Rate and billing".into(), head: ["Item", "Basis", "Amount"], rows, note: format!("Hours come from approved timesheets in each pay period. Prices exclude VAT. {pay}") })
         }
         "RETAINER" => {
             let r = t.retainer.as_ref()?;
@@ -314,7 +314,7 @@ pub fn schedule_of(kind: &str, t: &Terms) -> Option<Schedule> {
             if let Some(h) = r.hours_included.filter(|h| *h > 0.0) { rows.push(["Hours included".into(), "Per month".into(), hours(h)]); }
             rows.push(["First month".into(), if r.start.is_empty() { "From signing".into() } else { fmt_due(&r.start) }, money(r.fee_cents, cur)]);
             let st = if r.start.is_empty() { String::new() } else { format!("Starts {}. ", fmt_due(&r.start)) };
-            Some(Schedule { title: "Monthly retainer".into(), rows, note: format!("{st}The fee is invoiced at the start of each month. Prices exclude VAT. {pay}") })
+            Some(Schedule { title: "Monthly retainer".into(), head: ["Item", "Basis", "Amount"], rows, note: format!("{st}The fee is invoiced at the start of each month. Prices exclude VAT. {pay}") })
         }
         _ => None,
     }
@@ -370,15 +370,19 @@ fn has_own_schedule(body: &str) -> bool {
 }
 
 /// contractDocument(): the text with the terms applied. `full` is what the signing page shows and the hash covers.
-pub fn contract_document(kind: Option<&str>, terms: Option<&str>, body: &str) -> String {
-    let (Some(kind), Some(t)) = (as_kind(kind), parse_terms(terms)) else { return body.to_string() };
+pub fn contract_document(kind: Option<&str>, terms: Option<&str>, body: &str) -> String { contract_document_parts(kind, terms, body).2 }
+
+/// contractDocument() in full: (the body with the terms filled in, the schedule drawn from the terms when the body
+/// has none of its own, the full text). The Simple agreement PDF draws the first two; everything else uses the third.
+pub fn contract_document_parts(kind: Option<&str>, terms: Option<&str>, body: &str) -> (String, Option<Schedule>, String) {
+    let (Some(kind), Some(t)) = (as_kind(kind), parse_terms(terms)) else { return (body.to_string(), None, body.to_string()) };
     let filled = fill_variables(body, &term_variables(kind, &t));
-    let Some(sch) = schedule_of(kind, &t) else { return filled };
-    if has_own_schedule(&filled) { return filled; }
+    let Some(sch) = schedule_of(kind, &t).filter(|_| !has_own_schedule(&filled)) else { return (filled.clone(), None, filled) };
     let mut md = vec![format!("## Schedule 1 · {}", sch.title)];
     md.extend(sch.rows.iter().map(|r| format!("- {}", r.iter().map(|c| cell(c)).collect::<Vec<_>>().join(" | "))));
     md.push(cell(&sch.note));
-    format!("{}\n\n{}", filled.trim_end(), md.join("\n"))
+    let full = format!("{}\n\n{}", filled.trim_end(), md.join("\n"));
+    (filled, Some(sch), full)
 }
 
 

@@ -22,6 +22,10 @@ pub mod editor;
 pub mod templates;
 #[path = "contract_bulk.rs"]
 pub mod bulk;
+#[path = "contract_pdf.rs"]
+pub mod pdf;
+#[path = "contract_sealing.rs"]
+pub mod sealing;
 
 fn fmt(d: NaiveDateTime, f: &str) -> String { Local.from_utc_datetime(&d).format(f).to_string() }
 pub(crate) fn first_name(n: &str) -> String { n.split_whitespace().next().unwrap_or(n).to_string() }
@@ -380,10 +384,16 @@ pub async fn detail(State(state): State<Shared>, me: Me, Path(id): Path<String>)
     let scope = if can_manage && c.status != "DRAFT" && c.status != "VOIDED" { scope_of(db, &c.id).await? } else { None };
     let scope = match scope { Some(s) => Some(editor::scope_view(db, &c, &me.id, s).await?), None => None };
 
-    // Seal box. Checking the PAdES seal itself comes with PDF sealing (part 3); until then a sealed PDF is reported
-    // as not verified rather than claimed intact.
+    // Seal box: the stored PDF's PAdES seal checked again on every view (integrity, signature, nothing appended,
+    // and signed by the certificate recorded when it was sealed).
     let seal = if c.has_pdf {
-        json!({ "kind": "pdf", "ok": false, "title": "Seal verification failed", "body": "Digital seal (PAdES standard) by the platform seal.", "hash": c.final_pdf_hash })
+        let (pdf, fp): (Option<Vec<u8>>, Option<String>) = sqlx::query_as(r#"select "finalPdf", "sealCertFingerprint" from "Contract" where id = $1"#).bind(&c.id).fetch_one(db).await?;
+        let v = match pdf { Some(p) => tokio::task::spawn_blocking(move || crate::seal::verify(&p)).await.unwrap_or_default(), None => Default::default() };
+        let ok = v.integrity && v.signature_valid && v.covers_whole_file && v.cert_fingerprint.is_some() && v.cert_fingerprint == fp;
+        let by = v.signer.as_deref().map(|dn| dn.split(", ").find_map(|p| p.strip_prefix("CN=")).unwrap_or(dn).to_string()).unwrap_or_else(|| "the platform seal".into());
+        let at = v.signing_time.as_deref().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|d| format!(" at {}", fmt(d.naive_utc(), "%-d %b %Y %H:%M:%S"))).unwrap_or_default();
+        json!({ "kind": "pdf", "ok": ok, "title": if ok { "Digitally sealed & intact" } else { "Seal verification failed" },
+            "body": format!("Digital seal (PAdES standard) by {by}{at}."), "hash": c.final_pdf_hash })
     } else if c.status != "DRAFT" {
         let sent_like = c.status == "SENT" || c.status == "COMPLETED";
         json!({ "kind": "none", "title": if sent_like { "Not sealed yet" } else { "Not sealed" },

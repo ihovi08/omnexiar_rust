@@ -29,3 +29,22 @@ pub fn now() -> NaiveDateTime {
 pub fn is_hex_color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
+
+/// hit() from lib/rate-limit.ts: at most `limit` calls per `window_sec` for a key, kept in memory.
+/// Err carries the seconds until the next call is allowed.
+pub fn hit(key: &str, limit: usize, window_sec: i64) -> Result<(), i64> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static HITS: OnceLock<Mutex<HashMap<String, Vec<i64>>>> = OnceLock::new();
+    let now = Utc::now().timestamp();
+    let mut map = HITS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() > 10_000 { map.retain(|_, v| v.last().is_some_and(|t| now - t < window_sec)); }
+    let v = map.entry(key.to_string()).or_default();
+    v.retain(|t| now - t < window_sec);
+    if v.len() >= limit { return Err((v[0] + window_sec - now).max(1)); }
+    v.push(now);
+    Ok(())
+}
+
+/// appUrl(): the public address of this app (links in PDFs and notices).
+pub fn app_url() -> String { std::env::var("APP_URL").unwrap_or_else(|_| "http://localhost:4100".into()).trim_end_matches('/').to_string() }

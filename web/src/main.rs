@@ -19,6 +19,7 @@ mod quickadd;
 mod task;
 mod times;
 mod ui;
+mod verify;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -46,6 +47,7 @@ fn App() -> impl IntoView {
                 <Route path=path!("/dashboard/reports") view=overview::ReportsRedirect />
                 <Route path=path!("/boards") view=|| view! { <Redirect path="/projects" /> } />
                 <Route path=path!("/login") view=Login />
+                <Route path=path!("/verify") view=verify::VerifyPage />
                 <Route path=path!("/projects") view=|| view! { <Shell><projects::Projects /></Shell> } />
                 <Route path=path!("/boards/:id") view=|| view! { <Shell><board::BoardPage /></Shell> } />
                 <Route path=path!("/timesheet") view=|| view! { <Shell><times::TimesPage /></Shell> } />

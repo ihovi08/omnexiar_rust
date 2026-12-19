@@ -11,6 +11,9 @@ mod contract_text;
 mod contracts;
 mod planning;
 mod overview;
+mod pdf_metrics;
+mod pdf_writer;
+mod seal;
 mod notes;
 mod notes_inline;
 mod people;
@@ -136,6 +139,12 @@ async fn main() {
         .route("/contracts/{id}/delete", post(contracts::delete))
         .route("/contracts/{id}/duplicate", post(contracts::duplicate))
         .route("/contracts/{id}/move", post(contracts::move_contract))
+        .route("/contracts/{id}/finalize", post(contracts::sealing::finalize))
+        .route("/contracts/{id}/pdf", get(contracts::sealing::download))
+        .route("/contracts/{id}/preview", get(contracts::sealing::preview))
+        .route("/sign/{token}/pdf", get(contracts::sealing::signer_download))
+        .route("/verify", post(contracts::sealing::verify).layer(axum::extract::DefaultBodyLimit::max(20 * 1024 * 1024 + 64 * 1024)))
+        .route("/verify/seal", get(contracts::sealing::seal_info))
         .route("/contracts/editor", get(contracts::editor::new_data))
         .route("/contracts/{id}/editor", get(contracts::editor::edit_data))
         .route("/contracts/save", post(contracts::editor::save))

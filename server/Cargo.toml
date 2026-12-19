@@ -20,3 +20,14 @@ tower-http = { version = "0.6", features = ["fs"] }
 subtle = "2"
 chrono-tz = "0.10"
 time = "0.3"
+# Contract PDFs (part 3): writing and reading PDF objects, PNG images, the Outfit font, WinAnsi text.
+lopdf = "0.34"
+png = "0.17"
+ttf-parser = "0.25"
+unicode-normalization = "0.1"
+# The PAdES document seal: RSA key, X.509 certificate, CMS (PKCS#7) signature, PKCS#12 seal files.
+rsa = { version = "0.9", features = ["sha2"] }
+x509-cert = { version = "0.2", features = ["builder"] }
+cms = { version = "0.2", features = ["builder"] }
+der = { version = "0.7", features = ["alloc", "derive", "oid"] }
+p12-keystore = "0.1"

@@ -1,8 +1,8 @@
 //! Contracts, part 1 (src/app/(app)/contracts/page.tsx and [id]/page.tsx; components/contracts/Folders.tsx,
 //! ContractActions.tsx, ContractBanners.tsx, DocumentBody.tsx). Figma: Contracts — Folders; contract detail
 //! 2481:18680 sent · 18899 declined · 19131 voided · 2029:1980 completed / scope warning.
-//! The editor and change requests are in contract_editor.rs. Not here yet: templates and bulk send (part 2b);
-//! signing, PDFs and Verify (part 3).
+//! The editor and change requests are in contract_editor.rs, templates in contract_templates.rs, bulk send in
+//! contract_bulk.rs and the public Verify page in verify.rs. Not here yet: the signing page (part 3b).
 use crate::{api, projects::Modal, ui::{self, fill, lucide, Confirm, Prompt, Svg}};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -648,9 +648,11 @@ fn detail_view(d: Value, ask: RwSignal<Option<Ask>>, busy: RwSignal<Option<&'sta
                         Some(view! { <button class="btn-ghost text-delayed hover:text-delayed" disabled=pending on:click=move |_| ask.set(Some(Ask::Delete))>"Delete"</button> }.into_any())
                     } else { None }}
                     {d["mySign"].is_object().then(|| view! { <a class="btn-ghost text-brand-text hover:text-brand-text" href=format!("/sign/{}", s(&d["mySign"], "token"))>{s(&d["mySign"], "label")}</a> })}
-                    {b(&d, "hasPdf").then(|| view! { <a class="btn-primary" href=format!("/api/contracts/{id}/pdf")>"Signed PDF"</a> })}
+                    {b(&d, "hasPdf").then(|| view! { <a class="btn-primary" href=format!("/api/contracts/{id}/pdf") download="" rel="external">"Signed PDF"</a> })}
                     {(needs_seal && can_manage).then(|| view! {
-                        <button class="btn-primary" disabled=pending on:click=move |_| t.error("Sealing PDFs isn’t in the Rust build yet.")>"Finalize & seal PDF"</button>
+                        <button class="btn-primary" disabled=pending on:click=move |_| run("finalize", json!({}), "PDF sealed", "finalize")>
+                            {move || if busy.get() == Some("finalize") { "Sealing…" } else { "Finalize & seal PDF" }}
+                        </button>
                     })}
                     {(status == "DRAFT" && (is_owner || can_send)).then(|| view! {
                         {is_owner.then(|| view! { <a href=format!("/contracts/{id}/edit") class="btn-outline"><Svg html=lucide(lucide::PENCIL, "size-4") />"Edit"</a> })}

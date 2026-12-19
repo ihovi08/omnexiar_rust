@@ -9,3 +9,11 @@ codegen-units = 1
 
 [profile.release.package.omnexiar-web]
 opt-level = "z"
+
+# RSA (the document seal) is very slow unoptimised: keep the big-number maths fast in debug builds too.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
