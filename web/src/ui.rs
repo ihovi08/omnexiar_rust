@@ -299,3 +299,45 @@ pub fn Confirm(
         </div>
     }
 }
+
+/// The prompt dialog from feedback.tsx: the confirm dialog with one text field. `on_confirm` gets the trimmed value.
+#[component]
+pub fn Prompt(
+    #[prop(into)] title: String,
+    #[prop(optional, into)] body: String,
+    #[prop(optional, into)] placeholder: String,
+    #[prop(optional, into)] value: String,
+    confirm_label: &'static str,
+    #[prop(optional)] danger: bool,
+    /// A value is needed before confirming (default true).
+    #[prop(default = true)] required: bool,
+    on_confirm: Callback<String>,
+    on_cancel: Callback<()>,
+) -> impl IntoView {
+    let v = RwSignal::new(value);
+    let invalid = move || required && v.with(|s| s.trim().is_empty());
+    let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { on_cancel.run(()) });
+    on_cleanup(move || esc.remove());
+    view! {
+        <div class="fixed inset-0 z-[90] bg-black/60 backdrop-blur-[1px] grid place-items-center p-4 animate-[fade-in_.25s_ease-out]"
+            on:mousedown=move |ev| if ev.target() == ev.current_target() { on_cancel.run(()) }>
+            <div role="dialog" aria-modal="true" aria-label=title.clone() tabindex="-1" class="w-full outline-none max-h-[90vh] overflow-y-auto card p-5 shadow-2xl max-w-sm">
+                <div class="flex items-start justify-between gap-4 mb-4">
+                    <div><h2 class="font-semibold text-xl leading-[1.3]">{title.clone()}</h2></div>
+                    <button type="button" on:click=move |_| on_cancel.run(()) aria-label="Close" class="size-11 shrink-0 grid place-items-center rounded-full hover:bg-surface-2 -mr-1 -my-[9px]">
+                        <span class="size-3.5 rounded-full bg-muted text-surface grid place-items-center"><Svg html=lucide_w(lucide::X, "size-2.5", 3.0) /></span>
+                    </button>
+                </div>
+                <form on:submit=move |e: leptos::ev::SubmitEvent| { e.prevent_default(); if !invalid() { on_confirm.run(v.get_untracked().trim().to_string()); } } class="space-y-4">
+                    {(!body.is_empty()).then(|| view! { <div class="text-sm text-muted">{body.clone()}</div> })}
+                    <input class="input" autofocus placeholder=placeholder.clone() aria-label=if placeholder.is_empty() { title.clone() } else { placeholder.clone() }
+                        prop:value=v on:input=move |e| v.set(event_target_value(&e)) />
+                    <div class="flex justify-end gap-2">
+                        <button type="button" class="btn-ghost" on:click=move |_| on_cancel.run(())>"Cancel"</button>
+                        <button type="submit" disabled=invalid class=if danger { "btn-danger" } else { "btn-primary" }>{confirm_label}</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    }
+}

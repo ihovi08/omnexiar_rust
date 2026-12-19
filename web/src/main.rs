@@ -3,6 +3,7 @@
 mod api;
 mod automations;
 mod board;
+mod contracts;
 mod fill;
 mod icons;
 mod notes;
@@ -55,6 +56,12 @@ fn App() -> impl IntoView {
                     <Route path=path!("p/:id") view=notes::PageView />
                 </ParentRoute>
                 <Route path=path!("/boards/:id/automations") view=|| view! { <Shell><automations::AutomationsPage /></Shell> } />
+                <Route path=path!("/contracts") view=|| view! { <Shell><contracts::ContractsList /></Shell> } />
+                // Part 2 (editor, templates, bulk send) isn't ported yet: keep these off the :id route.
+                <Route path=path!("/contracts/new") view=|| view! { <Shell><NotPorted /></Shell> } />
+                <Route path=path!("/contracts/bulk") view=|| view! { <Shell><NotPorted /></Shell> } />
+                <Route path=path!("/contracts/templates") view=|| view! { <Shell><NotPorted /></Shell> } />
+                <Route path=path!("/contracts/:id") view=|| view! { <Shell><contracts::ContractPage /></Shell> } />
             </Routes>
         </Router>
     }

@@ -6,6 +6,8 @@ mod auth;
 mod leave;
 mod automations;
 mod boards;
+mod contract_doc;
+mod contracts;
 mod planning;
 mod overview;
 mod notes;
@@ -125,6 +127,17 @@ async fn main() {
         .route("/notes/spaces/{id}/member", post(notes::space_member))
         .route("/notes/spaces/{id}/client-shared", post(notes::space_client_shared))
         .route("/notes/spaces/{id}/client-access", post(notes::space_client_access))
+        .route("/contracts", get(contracts::list))
+        .route("/contracts/{id}", get(contracts::detail))
+        .route("/contracts/{id}/send", post(contracts::send))
+        .route("/contracts/{id}/remind", post(contracts::remind))
+        .route("/contracts/{id}/void", post(contracts::void))
+        .route("/contracts/{id}/delete", post(contracts::delete))
+        .route("/contracts/{id}/duplicate", post(contracts::duplicate))
+        .route("/contracts/{id}/move", post(contracts::move_contract))
+        .route("/contract-folders", post(contracts::create_folder))
+        .route("/contract-folders/{id}", post(contracts::rename_folder))
+        .route("/contract-folders/{id}/delete", post(contracts::delete_folder))
         .route("/projects", get(boards::list_projects).post(boards::create_project))
         .route("/boards/{id}", get(boards::board_page))
         .route("/boards/{id}/boards", post(boards::create_board))

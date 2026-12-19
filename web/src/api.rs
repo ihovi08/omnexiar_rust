@@ -14,6 +14,9 @@ pub struct ApiErr {
     pub detail: Option<String>,
     #[serde(default)]
     pub locked: bool,
+    /// The HTTP status (404 shows the not-found page).
+    #[serde(skip)]
+    pub status: u16,
 }
 impl ApiErr {
     fn msg(m: &str) -> Self { Self { error: m.into(), ..Default::default() } }
@@ -33,6 +36,7 @@ async fn read<T: DeserializeOwned>(r: Response, redirect_on_401: bool) -> Result
         if e.error.is_empty() {
             e.error = "Something went wrong. Please try again.".into();
         }
+        e.status = status;
         return Err(e);
     }
     serde_json::from_value(v).map_err(|e| ApiErr::msg(&format!("Unexpected answer from the server ({e})")))
