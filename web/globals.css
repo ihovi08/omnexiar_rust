@@ -241,3 +241,30 @@ p { text-align: left; }
 @media (max-width: 767.98px) {
   .flex-wrap > .flex-1:has(> h1) { flex-basis: 100%; }
 }
+
+/* === no borders · zebra (20 Dec 2026) ===
+   No outlines or divider lines anywhere: cards, panels, controls and lists are told apart by their fill, and rows in
+   tables and lists by zebra stripes. Borders that carry meaning stay: keyboard focus, selected items, status colours
+   and calendar event colours. Plain CSS (outside the utility layers), so it wins over the components' own classes. */
+:root { --zebra: rgb(255 255 255 / 0.04); --field: rgb(255 255 255 / 0.07); }
+:where([class*="border-line"], [class*="border-hover"], [class*="border-[#"], [class*="divide-line"] > *,
+  .card, .input, .textarea, .seg, .btn-secondary, .btn-outline, table, th, td, tr, hr) { border-color: transparent; }
+/* Hairline dividers drawn as 1px bars. */
+:where([class*="bg-line"]):is([class~="h-px"], [class~="w-px"], [class*="h-[1px]"], [class*="w-[1px]"]), hr { background-color: transparent !important; }
+/* Fields keep a visible shape on any surface with a light fill instead of an edge; focus still shows the blue border. */
+:where(.input, .textarea) { background-color: var(--field); }
+:where(.seg) { background-color: var(--zebra); }
+:where(.input, .textarea):hover { background-color: rgb(255 255 255 / 0.1); }
+:where(.input, .textarea, [class*="focus:border-focus"]):focus,
+:where([class*="focus-within:border-focus"]):focus-within { border-color: var(--color-focus); }
+:where([class*="hover:border-focus"]):hover { border-color: var(--color-focus); }
+/* Phone sheet rows: stripes instead of the divider line. */
+.sheet-row:has(+ .sheet-row)::after { display: none; }
+.sheet-row:nth-child(even of .sheet-row) { background: #2e2e2e; }
+/* Zebra rows: in the base layer, so a row's own background (selected, hover, status) still wins. */
+@layer base {
+  tbody > tr:nth-child(even) { background-color: var(--zebra); }
+  [class*="divide-y"] > :nth-child(even) { background-color: var(--zebra); }
+  /* Rows that were separated by a top/bottom line: every other one of them, counted among themselves. */
+  :nth-child(even of :is([class~="border-b"], [class~="border-t"], [class~="border-y"]):is([class*="border-line"], [class*="border-hover"])) { background-color: var(--zebra); }
+}
