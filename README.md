@@ -42,17 +42,23 @@ folder, e.g. the current app's upload folder so existing branding and trading-na
 
 ## Deploy to the server
 
-The **Deploy** workflow (Actions → Deploy → Run workflow) builds the Docker image (`Dockerfile`), copies it and `deploy/` to `/opt/omnexiar-rust` on the VPS and runs `deploy/remote.sh`. It only runs when started by hand. Choose:
+The app runs on the VPS without Docker: the server binary is a systemd service (`omnexiar`, user `omx`), with Postgres from Ubuntu and Caddy (its own systemd service) in front of it for HTTPS. Files:
 
-- **check**: read-only. Confirms the Next.js stack is there, lists accounts with two-factor sign-in and checks that the Next.js settings hold the key their codes need (`MFA_ENCRYPTION_KEY` and/or `AUTH_SECRET`; the first deploy copies them into `.env.rust`). Stops if no owner could sign in.
-- **deploy**: the first time, it backs up production, stops the Next.js app, copies the production database and uploaded files into the Rust stack's own database and volume, starts the Rust app and hands ports 80/443 to the Rust stack's Caddy. If any step fails, the Next.js app comes back. Later runs update the Rust app and roll back to the previous image if the new one isn't healthy.
-- **back-to-next**: puts the site back on the Next.js app. Its database is as it was at the switch, so anything entered in the Rust app since then isn't there.
+- `/opt/omnexiar/releases/<release>` (binary + built web app), `/opt/omnexiar/current` points at the live one
+- `/var/lib/omnexiar` (uploaded files in `uploads/`, the document-seal key in `.data/`)
+- `/etc/omnexiar/omnexiar.env` (settings and secrets; never leave the server)
+- nightly backup at 03:15 to `/opt/omnexiar-backups` (database, uploads, app data; 14 days)
 
-The Next.js stack's database, files and containers are never deleted. The server keeps its own settings in `/opt/omnexiar-rust/.env.rust` (made on the first deploy; the session secret and database password are generated there and never leave the server).
+The **Deploy** workflow (Actions → Deploy → Run workflow) builds the binary and the web app on GitHub, copies them and `deploy/native/` to `/opt/omnexiar` and runs `deploy/native/server.sh`. It only runs when started by hand. Choose:
+
+- **check**: read-only status (service, health, disk). No build.
+- **deploy**: installs the new release, restarts the service and rolls back to the previous release if it isn't healthy. The first run moved the app off the old Docker stack (database, uploads, app data, HTTPS certificates), then backed up and removed Docker.
+
+Logs: `journalctl -u omnexiar` and `journalctl -u caddy`.
 
 Two-factor sign-in: accounts that set up 2FA in the Next.js app sign in with their authenticator code or a recovery code (same secrets, same rules: each code works once, 5 wrong codes per sign-in, 10 tries per account and 30 per address in 15 minutes). People set it up, get new recovery codes or turn it off in Settings → Account & security (roles that require it can’t turn it off); owners can reset it for a person in People.
 
-Before the first run: add the repository secrets `DEPLOY_SSH_KEY` and `DEPLOY_KNOWN_HOSTS` (same values as the Next.js repo) and turn off the Next.js repo's Deploy workflow, so a Next.js deploy can't take the ports back.
+The workflow needs the repository secrets `DEPLOY_SSH_KEY` and `DEPLOY_KNOWN_HOSTS`.
 
 ## What's ported
 

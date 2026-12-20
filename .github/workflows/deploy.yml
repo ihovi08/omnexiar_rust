@@ -1,11 +1,11 @@
-# Deploys the Rust app to the VPS. Runs only when started by hand (Actions → Deploy → Run workflow).
-# Builds the Docker image here, copies it and deploy/ to /opt/omnexiar-rust on the server, then runs deploy/remote.sh:
-#   check         read-only: finds the Next.js stack, counts accounts with two-factor sign-in, changes nothing
-#   deploy        first time: moves omnexiar.com from the Next.js app to the Rust app on a copy of production data;
-#                 after that: updates the Rust app, rolling back to the previous image if the new one isn't healthy
-#   back-to-next  puts omnexiar.com back on the Next.js app (its data is as it was at the switch)
+# Deploys the Rust app to the VPS, without Docker. Runs only when started by hand (Actions → Deploy → Run workflow).
+# Builds the server binary and the web app here, copies them and deploy/native/ to /opt/omnexiar on the server, then
+# runs deploy/native/server.sh there:
+#   check    read-only status of the server, changes nothing (no build)
+#   deploy   installs the new release as a systemd service and rolls back to the previous one if it isn't healthy.
+#            The first time, it moves the app and its data off the old Docker stack and removes Docker.
 #
-# One-time setup — repository secrets (Settings → Secrets and variables → Actions), same values as the Next.js repo:
+# One-time setup — repository secrets (Settings → Secrets and variables → Actions):
 #   DEPLOY_SSH_KEY      private key of a deploy-only SSH key whose public half is in the server's authorized_keys
 #   DEPLOY_KNOWN_HOSTS  the server's host key line, e.g. "187.7.22.86 ssh-ed25519 AAAA…" (pins the server)
 # Optional repository variables: DEPLOY_HOST (default 187.7.22.86), DEPLOY_USER (default root).
@@ -17,7 +17,7 @@ on:
       action:
         description: "What to do on the server"
         type: choice
-        options: [check, deploy, back-to-next]
+        options: [check, deploy]
         default: check
 
 permissions:
@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -65,23 +65,47 @@ jobs:
             ServerAliveInterval 30
             ConnectTimeout 20
           EOF
-          ssh omnexiar-vps true && echo "Connected to the server."
+          # GitHub's runners sometimes can't reach the server for a moment: try a few times.
+          for i in 1 2 3 4 5; do ssh omnexiar-vps true && { echo "Connected to the server."; exit 0; }; sleep $((i * 10)); done
+          echo "::error::Couldn't connect to the server over SSH."; exit 1
 
-      - name: Build image
-        if: ${{ inputs.action != 'back-to-next' }}
-        run: docker build -t omnexiar-rust:latest .
-
-      - name: Copy image and deploy files to the server
-        if: ${{ inputs.action != 'back-to-next' }}
+      - name: Install build tools (Rust, Trunk, Tailwind)
+        if: ${{ inputs.action == 'deploy' }}
         run: |
-          ssh omnexiar-vps 'mkdir -p /opt/omnexiar-rust'
-          docker save omnexiar-rust:latest | gzip -1 | ssh omnexiar-vps 'gunzip | docker load'
-          rsync -rlt --delete --exclude .env.rust --exclude .switched deploy/ omnexiar-vps:/opt/omnexiar-rust/
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.100.1
+          curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz | sudo tar -xz -C /usr/local/bin trunk
+          cd web && npm install --no-save --no-audit --no-fund postcss@8.5.33 tailwindcss@4.3.5 @tailwindcss/postcss@4.3.5
+
+      - name: Build
+        if: ${{ inputs.action == 'deploy' }}
+        run: |
+          (cd web && trunk build --release)
+          cargo build --release --locked -p omnexiar-server
+          mkdir -p release/web
+          cp target/release/omnexiar-server release/
+          cp -R web/dist release/web/dist
+          tar -C release -czf release.tgz .
+          echo "REL=${GITHUB_SHA::7}-${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
+          ls -lh release.tgz
+
+      - name: Copy release and deploy files to the server
+        if: ${{ inputs.action == 'deploy' }}
+        run: |
+          ssh omnexiar-vps 'mkdir -p /opt/omnexiar/incoming /opt/omnexiar/deploy'
+          scp -q release.tgz "omnexiar-vps:/opt/omnexiar/incoming/$REL.tgz"
+          rsync -rlt --delete deploy/native/ omnexiar-vps:/opt/omnexiar/deploy/
+
+      - name: Copy deploy files to the server
+        if: ${{ inputs.action == 'check' }}
+        run: |
+          ssh omnexiar-vps 'mkdir -p /opt/omnexiar/deploy'
+          rsync -rlt --delete deploy/native/ omnexiar-vps:/opt/omnexiar/deploy/
 
       - name: Run on the server
         env:
           ACTION: ${{ inputs.action }}
-        run: ssh omnexiar-vps "sh /opt/omnexiar-rust/remote.sh $ACTION"
+        run: ssh omnexiar-vps "sh /opt/omnexiar/deploy/server.sh $ACTION ${REL:-}"
 
       - name: Remove key
         if: always()
