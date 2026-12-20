@@ -40,6 +40,7 @@ mod quickadd;
 mod reports;
 mod settings;
 mod settings_account;
+mod settings_mfa;
 mod settings_money;
 mod settings_workspace;
 mod shared;
@@ -363,6 +364,10 @@ async fn main() {
         .route("/settings/company", post(settings_account::save_company))
         .route("/settings/password", post(settings_account::change_password))
         .route("/settings/sign-out-everywhere", post(settings_account::sign_out_everywhere))
+        .route("/settings/2fa/start", post(settings_mfa::start))
+        .route("/settings/2fa/confirm", post(settings_mfa::confirm))
+        .route("/settings/2fa/recovery-codes", post(settings_mfa::new_codes))
+        .route("/settings/2fa/disable", post(settings_mfa::disable))
         .route("/settings/notifications", get(settings_account::notifications).post(settings_account::save_notifications))
         .route("/settings/notifications/pause", post(settings_account::pause))
         .route("/settings/modules", get(settings_workspace::modules_page).post(settings_workspace::set_module))

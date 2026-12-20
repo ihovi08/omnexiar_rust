@@ -452,6 +452,10 @@ pub(crate) fn issue_session(state: &Shared, jar: CookieJar, uid: &str, version: 
     let two_factor = jar.get(COOKIE).and_then(|c| read_token(&state.secret, c.value())).is_some_and(|(_, _, f)| f);
     jar.add(session_cookie(state, make_token(&state.secret, uid, version, two_factor), SESSION_DAYS))
 }
+/// Turning two-factor on in Settings: the code the person just entered counts as this session's code step.
+pub(crate) fn issue_two_factor_session(state: &Shared, jar: CookieJar, uid: &str, version: i32) -> CookieJar {
+    jar.add(session_cookie(state, make_token(&state.secret, uid, version, true), SESSION_DAYS))
+}
 pub(crate) fn clear_session(state: &Shared, jar: CookieJar) -> CookieJar {
     jar.add(session_cookie(state, String::new(), 0))
 }

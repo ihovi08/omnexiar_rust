@@ -16,6 +16,8 @@ sha2 = "0.10"
 # Two-factor sign-in (mfa.rs): both already in the build through the contract seal crates.
 aes = "0.8"
 sha1 = "0.10"
+# The QR code people scan when they set up two-factor (SVG only).
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"

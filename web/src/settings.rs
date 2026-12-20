@@ -1,7 +1,7 @@
 //! Settings (src/app/(app)/settings/layout.tsx, page.tsx, notifications/page.tsx; components/settings/SettingsNav.tsx,
 //! ui.tsx, unsaved.tsx, AccountCards.tsx, SecurityForms.tsx, SecurityRow.tsx, NotificationsClient.tsx).
 //! Figma 08 · Settings: a 248px sidebar and one 800px column. The workspace pages are in settings_ws.rs and
-//! settings_money.rs. Two-factor setup isn't in this version (no TOTP in the Rust build).
+//! settings_money.rs. Two-factor setup is two_factor_row() (TwoFactorPanel.tsx).
 use crate::settings_icons::{self as si, icon};
 use crate::ui::{self, lucide, Confirm, Svg};
 use crate::{api, Avatar};
@@ -356,7 +356,7 @@ fn account_page(d: Value, data: LocalResource<Result<Value, api::ApiErr>>) -> im
         {clocks_card(s(&company, "timezone"), d["clocks"].as_array().cloned().unwrap_or_default().iter().filter_map(|z| z.as_str().map(String::from)).collect(), admin)}
         {Sec::new("Sign-in & security").list().render(view! {
             {password_row(pw)}
-            {two_factor_row(b(&d, "totpEnabled"), b(&d, "mfaRequired"), d["recoveryLeft"].as_i64().unwrap_or(0))}
+            {two_factor_row(b(&d, "totpEnabled"), b(&d, "mfaRequired"), d["recoveryLeft"].as_i64().unwrap_or(0), data)}
             {sessions_row()}
         })}
         {Sec::new("Account").class("max-md:hidden").render(view! {
@@ -659,18 +659,195 @@ fn password_row(caption: String) -> AnyView {
         }))
 }
 
-fn two_factor_row(enabled: bool, required: bool, left: i64) -> AnyView {
-    let note = RwSignal::new(false);
+/// TwoFactorPanel.tsx: set up (QR code and key, then a code), the recovery codes (shown once, closes only once saved),
+/// and for people with two-factor on: Turn off (not for roles that require it) and New recovery codes, both after
+/// their password and a code.
+fn two_factor_row(enabled: bool, required: bool, left: i64, data: LocalResource<Result<Value, api::ApiErr>>) -> AnyView {
+    let setup = RwSignal::new(None::<(String, String)>); // (QR svg, key)
+    let code = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let pending = RwSignal::new(false);
+    let codes = RwSignal::new(None::<Vec<String>>);
+    let step_up = RwSignal::new(None::<&'static str>); // "disable" | "regen"
+    let codes_were_new = RwSignal::new(false);
+    let begin = move |_| {
+        pending.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::post::<Value, _>("/api/settings/2fa/start", &json!({})).await {
+                Ok(v) => { setup.set(Some((s(&v, "qr"), s(&v, "secret")))); code.set(String::new()); }
+                Err(e) => error.set(Some(e.error)),
+            }
+            pending.set(false);
+        });
+    };
+    let confirm = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        pending.set(true);
+        spawn_local(async move {
+            match api::post::<Value, _>("/api/settings/2fa/confirm", &json!({ "code": code.get_untracked() })).await {
+                Ok(v) => {
+                    setup.set(None); code.set(String::new()); error.set(None);
+                    codes_were_new.set(true);
+                    codes.set(Some(v["recoveryCodes"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default()));
+                }
+                Err(e) => error.set(Some(e.error)),
+            }
+            pending.set(false);
+        });
+    };
+    let cancel = move |_| { setup.set(None); code.set(String::new()); error.set(None); };
     let caption = if enabled { format!("{left} recovery code{} left", if left == 1 { "" } else { "s" }) } else { "Add a code from an authenticator app to your password".into() };
     let tags = view! {
         {if enabled { view! { <span class="tag-done font-medium leading-[1.3]">"On"</span> }.into_any() } else { view! { <span class="tag-warning font-medium leading-[1.3]">"Off"</span> }.into_any() }}
         {required.then(|| view! { <span class="tag-progress font-medium leading-[1.3] whitespace-nowrap">"Required for your role"</span> })}
     }.into_any();
-    security_row(lucide(ui::lucide::SHIELD_CHECK, ""), "Two-factor authentication", caption, Some(tags),
-        (!enabled).then(|| view! { <button class="btn-primary btn-sm shrink-0" on:click=move |_| note.set(true)><Svg html=lucide(SMARTPHONE, "size-4") />"Set up"</button> }),
-        move || note.get().then(|| view! {
-            <div class="pb-4 flex flex-col gap-3"><p class="callout text-xs leading-[1.5]">"Setting up two-factor isn’t available in this version of Omnexiar yet. Accounts with two-factor on sign in with the main app."</p></div>
-        }))
+    let action = move || {
+        if codes.with(|c| c.is_some()) { return ().into_any(); }
+        if enabled {
+            view! {
+                {(!required).then(|| view! { <button class="btn-ghost btn-sm text-delayed shrink-0" on:click=move |_| step_up.set(Some("disable"))>"Turn off"</button> })}
+                <button class="btn-secondary btn-sm shrink-0" on:click=move |_| step_up.set(Some("regen"))>"New recovery codes"</button>
+            }.into_any()
+        } else if setup.with(|s| s.is_none()) {
+            view! {
+                <button class="btn-primary btn-sm shrink-0" on:click=begin disabled=move || pending.get()>
+                    <Svg html=lucide(SMARTPHONE, "size-4") />{move || if pending.get() { "Preparing…" } else { "Set up" }}
+                </button>
+            }.into_any()
+        } else { ().into_any() }
+    };
+    let body = move || view! {
+        {move || (error.get().is_some() && setup.with(|s| s.is_none())).then(|| view! { <p role="alert" class="text-sm text-delayed pb-4">{error.get()}</p> })}
+        {move || setup.get().map(|(qr, key)| view! {
+            <div class="pb-4 flex flex-col gap-3">
+                <div class="grid md:grid-cols-[160px_1fr] gap-5 items-start">
+                    <div role="img" aria-label="QR code to add Omnexiar to your authenticator app" class="size-40 rounded-lg overflow-hidden bg-white [&_svg]:size-full" inner_html=qr></div>
+                    <div class="flex flex-col gap-3 min-w-0">
+                        <ol class="space-y-2 text-sm leading-[1.5] text-muted list-decimal pl-4">
+                            <li>"Install an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy…)."</li>
+                            <li>"Scan the QR code. Can’t scan? Enter this key manually:"
+                                <code id="mfa-key" class="block mt-1 font-mono text-xs text-fg bg-surface-2 border border-line rounded-lg px-2 py-1.5 select-all break-all">{key}</code>
+                            </li>
+                            <li>"Enter the 6-digit code the app shows."</li>
+                        </ol>
+                        <form class="flex items-center gap-2" on:submit=confirm>
+                            <input class="input w-40 text-center font-mono tracking-[0.3em]" inputmode="numeric" autocomplete="one-time-code" maxlength="7"
+                                placeholder="123456" aria-label="Authentication code" autofocus
+                                prop:value=code on:input=move |e| code.set(event_target_value(&e).chars().filter(|c| c.is_ascii_digit()).collect()) />
+                            <button type="button" class="btn-tonal btn-sm" on:click=cancel>"Cancel"</button>
+                            <button class="btn-primary btn-sm" disabled=move || pending.get() || code.with(|c| c.len() != 6)>"Verify & turn on"</button>
+                        </form>
+                        {move || error.get().map(|m| view! { <p role="alert" class="text-sm text-delayed">{m}</p> })}
+                    </div>
+                </div>
+                <p class="text-xs text-faint">"Two-factor adds a one-time code from your phone to every sign-in. Keep your recovery codes somewhere safe — each works once if you lose your phone."</p>
+            </div>
+        })}
+    };
+    view! {
+        {security_row(lucide(ui::lucide::SHIELD_CHECK, ""), "Two-factor authentication", caption, Some(tags), action, body)}
+        {move || codes.get().map(|list| view! {
+            <RecoveryCodes codes=list on_done=Callback::new(move |_| {
+                codes.set(None);
+                tt().success(if codes_were_new.get_untracked() { "Two-factor authentication is on" } else { "New recovery codes saved" });
+                data.refetch();
+            }) />
+        })}
+        {move || step_up.get().map(|kind| {
+            let disable = kind == "disable";
+            view! {
+                <StepUp title=if disable { "Turn off two-factor authentication" } else { "Generate new recovery codes" }
+                    confirm_label=if disable { "Turn off" } else { "Generate" } danger=disable
+                    on_close=Callback::new(move |_| step_up.set(None))
+                    on_done=Callback::new(move |v: Value| {
+                        step_up.set(None);
+                        if disable { tt().success(s(&v, "ok")); data.refetch(); }
+                        else { codes_were_new.set(false); codes.set(Some(v["recoveryCodes"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default())); }
+                    })
+                    path=if disable { "/api/settings/2fa/disable" } else { "/api/settings/2fa/recovery-codes" } />
+            }
+        })}
+    }.into_any()
+}
+
+/// The recovery codes, shown once. It closes only through Done once they're stored: Escape and the scrim do nothing.
+#[component]
+fn RecoveryCodes(codes: Vec<String>, on_done: Callback<()>) -> impl IntoView {
+    let saved = RwSignal::new(false);
+    let text = format!("Omnexiar — recovery codes\nEach code can be used once if you lose access to your authenticator app.\n\n{}\n", codes.join("\n"));
+    let href = format!("data:text/plain;charset=utf-8,{}", String::from(js_sys::encode_uri_component(&text)));
+    let t2 = text.clone();
+    view! {
+        <div class="fixed inset-0 z-[90] bg-black/60 backdrop-blur-[1px] grid place-items-center p-4">
+            <div role="dialog" aria-modal="true" aria-label="Save your recovery codes" class="w-full max-w-[520px] max-h-[90vh] overflow-y-auto card p-5 shadow-2xl">
+                <h2 class="font-semibold text-xl leading-[1.3] mb-3">"Save your recovery codes"</h2>
+                <div class="flex flex-col gap-3">
+                    <p class="text-sm leading-[1.5] text-muted">"If you lose your phone, these codes are the only way back into your account without an owner. Each works once. They won’t be shown again."</p>
+                    <ul id="recovery-codes" class="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-2 font-mono text-sm font-semibold py-2 select-all">
+                        {codes.into_iter().map(|c| view! { <li>{c}</li> }).collect_view()}
+                    </ul>
+                    <div class="flex flex-wrap gap-2">
+                        <button type="button" class="btn-secondary btn-sm" on:click=move |_| { crate::settings_ws::copy_text(&t2); saved.set(true); }>
+                            <Svg html=lucide(ui::lucide::COPY, "size-4") />"Copy"
+                        </button>
+                        <a class="btn-secondary btn-sm" href=href download="omnexiar-recovery-codes.txt" on:click=move |_| saved.set(true)>
+                            <Svg html=lucide(ui::lucide::DOWNLOAD, "size-4") />"Download"
+                        </a>
+                    </div>
+                    <label class="flex items-center gap-2 min-h-11 text-sm cursor-pointer">
+                        <input type="checkbox" class="size-4 accent-[#1268dc]" prop:checked=saved on:change=move |e| saved.set(event_target_checked(&e)) />
+                        "I’ve stored these codes somewhere safe"
+                    </label>
+                    <button class="btn-primary w-full" disabled=move || !saved.get() on:click=move |_| on_done.run(())>"Done"</button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+/// StepUpDialog: password plus an authenticator or recovery code before a two-factor change.
+#[component]
+fn StepUp(title: &'static str, confirm_label: &'static str, danger: bool, path: &'static str, on_close: Callback<()>, on_done: Callback<Value>) -> impl IntoView {
+    let pw = RwSignal::new(String::new());
+    let c = RwSignal::new(String::new());
+    let err = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { on_close.run(()) });
+    on_cleanup(move || esc.remove());
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        busy.set(true);
+        spawn_local(async move {
+            match api::post::<Value, _>(path, &json!({ "password": pw.get_untracked(), "code": c.get_untracked() })).await {
+                Ok(v) => on_done.run(v),
+                Err(e) => err.set(Some(e.error)),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <div class="fixed inset-0 z-[90] bg-black/60 backdrop-blur-[1px] grid place-items-center p-4"
+            on:mousedown=move |ev| if ev.target() == ev.current_target() { on_close.run(()) }>
+            <div role="dialog" aria-modal="true" aria-label=title class="w-full max-w-[500px] max-h-[90vh] overflow-y-auto card p-5 shadow-2xl">
+                <div class="mb-4">
+                    <h2 class="font-semibold text-xl leading-[1.3]">{title}</h2>
+                    <p class="text-sm text-muted mt-1">"For your security, confirm it’s you."</p>
+                </div>
+                <form class="flex flex-col gap-3" on:submit=submit>
+                    <div><label class="label" for="su-pw">"Password"</label>
+                        <input id="su-pw" type="password" class="input" autocomplete="current-password" required autofocus prop:value=pw on:input=move |e| pw.set(event_target_value(&e)) /></div>
+                    <div><label class="label" for="su-code">"Authenticator code or recovery code"</label>
+                        <input id="su-code" class="input font-mono" autocomplete="one-time-code" required prop:value=c on:input=move |e| c.set(event_target_value(&e)) /></div>
+                    {move || err.get().map(|m| view! { <p role="alert" class="text-sm text-delayed">{m}</p> })}
+                    <div class="flex justify-end gap-2 pt-1">
+                        <button type="button" class="btn-tonal btn-sm" on:click=move |_| on_close.run(())>"Cancel"</button>
+                        <button class=if danger { "btn-danger btn-sm" } else { "btn-primary btn-sm" } disabled=move || busy.get()>{confirm_label}</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    }
 }
 
 fn sessions_row() -> AnyView {

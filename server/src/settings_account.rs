@@ -51,7 +51,7 @@ pub(crate) async fn write_setting(db: &sqlx::PgPool, key: &str, value: &Value, b
 /// AUDIT_ACTIONS categories for the events the settings pages write.
 pub(crate) fn category(action: &str) -> &'static str {
     match action {
-        "SIGN_OUT_EVERYWHERE" | "PASSWORD_CHANGED" | "AUDIT_EXPORTED" => "SECURITY",
+        "SIGN_OUT_EVERYWHERE" | "PASSWORD_CHANGED" | "AUDIT_EXPORTED" | "MFA_ENABLED" | "MFA_DISABLED" => "SECURITY",
         a if a.starts_with("MCP_") => "AI",
         _ => "SETTINGS",
     }

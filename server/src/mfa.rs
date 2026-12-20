@@ -3,7 +3,7 @@
 //!   base64) or, for secrets saved before that key existed, HMAC-SHA256(AUTH_SECRET, "fd-mfa-enc-key-v1");
 //! - codes are TOTP: SHA-1, 6 digits, 30 s, one step either side for clock drift;
 //! - recovery codes are stored as hex HMAC-SHA256(key, code in lower case without dashes), under either key.
-//! Only checking is here: setting up 2FA still happens in the current app.
+//! Setting up (new secret, QR code, recovery codes) and checking both live here; the screens are in settings_mfa.rs.
 use aes::cipher::{BlockEncrypt, KeyInit};
 use aes::Aes256;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -37,6 +37,21 @@ impl Keys {
         let (iv, tag, ct) = (STANDARD.decode(iv).ok()?, STANDARD.decode(tag).ok()?, STANDARD.decode(ct).ok()?);
         if iv.len() != 12 || tag.len() != 16 { return None; }
         self.0.iter().find_map(|k| gcm_open(k, &iv, &tag, &ct)).and_then(|p| String::from_utf8(p).ok())
+    }
+
+    /// encryptSecret(): with the dedicated key when there is one, else the AUTH_SECRET-derived key.
+    pub fn encrypt(&self, base32: &str) -> Option<String> {
+        let key = self.0.first()?;
+        let iv: [u8; 12] = rand::random();
+        let (ct, tag) = gcm_seal(key, &iv, base32.as_bytes());
+        Some(["v1".to_string(), STANDARD.encode(iv), STANDARD.encode(tag), STANDARD.encode(ct)].join("."))
+    }
+
+    /// hashRecoveryCode(): how a new recovery code is stored.
+    pub fn recovery_hash(&self, code: &str) -> Option<String> {
+        let key = self.0.first()?;
+        let norm: String = code.trim().to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        Some(hex(&hmac256(key, norm.as_bytes())))
     }
 
     /// recoveryCodeHashes(): the stored hash of a recovery code under each key.
@@ -76,13 +91,16 @@ fn encrypt_block(c: &Aes256, block: [u8; 16]) -> [u8; 16] {
     b.into()
 }
 
-fn gcm_open(key: &[u8; 32], iv: &[u8], tag: &[u8], ct: &[u8]) -> Option<Vec<u8>> {
-    let c = Aes256::new(key.into());
-    let h = u128::from_be_bytes(encrypt_block(&c, [0; 16]));
-    let mut j0 = [0u8; 16];
-    j0[..12].copy_from_slice(iv);
-    j0[15] = 1;
-    // GHASH over the ciphertext, then the length block (0 bits of associated data, ciphertext bits).
+fn j0(iv: &[u8]) -> [u8; 16] {
+    let mut j = [0u8; 16];
+    j[..12].copy_from_slice(iv);
+    j[15] = 1;
+    j
+}
+
+/// The tag over a ciphertext: GHASH (no associated data, then the length block) XOR E(K, J0).
+fn gcm_tag(c: &Aes256, j0: [u8; 16], ct: &[u8]) -> [u8; 16] {
+    let h = u128::from_be_bytes(encrypt_block(c, [0; 16]));
     let mut y = 0u128;
     for chunk in ct.chunks(16) {
         let mut b = [0u8; 16];
@@ -90,22 +108,102 @@ fn gcm_open(key: &[u8; 32], iv: &[u8], tag: &[u8], ct: &[u8]) -> Option<Vec<u8>>
         y = gf_mul(y ^ u128::from_be_bytes(b), h);
     }
     y = gf_mul(y ^ (ct.len() as u128 * 8), h);
-    let expected = (y ^ u128::from_be_bytes(encrypt_block(&c, j0))).to_be_bytes();
-    if !bool::from(expected.ct_eq(tag)) { return None; }
-    // CTR from inc32(J0).
-    let mut out = Vec::with_capacity(ct.len());
+    (y ^ u128::from_be_bytes(encrypt_block(c, j0))).to_be_bytes()
+}
+
+/// CTR from inc32(J0): the same both ways.
+fn gcm_ctr(c: &Aes256, j0: [u8; 16], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
     let mut counter = u32::from_be_bytes([j0[12], j0[13], j0[14], j0[15]]);
-    for chunk in ct.chunks(16) {
+    for chunk in data.chunks(16) {
         counter = counter.wrapping_add(1);
         let mut cb = j0;
         cb[12..].copy_from_slice(&counter.to_be_bytes());
-        let ks = encrypt_block(&c, cb);
+        let ks = encrypt_block(c, cb);
         out.extend(chunk.iter().zip(ks.iter()).map(|(a, b)| a ^ b));
     }
-    Some(out)
+    out
+}
+
+fn gcm_open(key: &[u8; 32], iv: &[u8], tag: &[u8], ct: &[u8]) -> Option<Vec<u8>> {
+    let c = Aes256::new(key.into());
+    let j = j0(iv);
+    if !bool::from(gcm_tag(&c, j, ct).ct_eq(tag)) { return None; }
+    Some(gcm_ctr(&c, j, ct))
+}
+
+fn gcm_seal(key: &[u8; 32], iv: &[u8; 12], plain: &[u8]) -> (Vec<u8>, [u8; 16]) {
+    let c = Aes256::new(key.into());
+    let j = j0(iv);
+    let ct = gcm_ctr(&c, j, plain);
+    let tag = gcm_tag(&c, j, &ct);
+    (ct, tag)
 }
 
 // ---------- TOTP ----------
+
+const B32: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+fn base32_encode(data: &[u8]) -> String {
+    let (mut acc, mut bits, mut out) = (0u32, 0u32, String::new());
+    for &b in data {
+        acc = (acc << 8) | b as u32;
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(B32[((acc >> bits) & 31) as usize] as char);
+        }
+    }
+    if bits > 0 { out.push(B32[((acc << (5 - bits)) & 31) as usize] as char); }
+    out
+}
+
+/// newSecret(): a 160-bit secret (base32) and its otpauth:// address for the authenticator app.
+pub fn new_secret(label: &str) -> (String, String) {
+    let raw: [u8; 20] = rand::random();
+    let base32 = base32_encode(&raw);
+    let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~@".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+    let uri = format!("otpauth://totp/Omnexiar:{}?issuer=Omnexiar&secret={base32}&algorithm=SHA1&digits=6&period=30", enc(label));
+    (base32, uri)
+}
+
+/// The QR code for an otpauth address, as SVG markup (dark #0D0D0D on white, one-module margin).
+pub fn qr_svg(uri: &str) -> Option<String> {
+    use qrcode::{render::svg, EcLevel, QrCode};
+    let code = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::M).ok()?;
+    Some(code.render::<svg::Color>().min_dimensions(220, 220).quiet_zone(true).dark_color(svg::Color("#0D0D0D")).light_color(svg::Color("#FFFFFF")).build())
+}
+
+/// newRecoveryCodes(): 10 × "xxxxx-xxxxx" from an alphabet without 0/o/1/l/i.
+pub fn new_recovery_codes() -> Vec<String> {
+    use rand::Rng;
+    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let mut rng = rand::rngs::OsRng;
+    let mut pick = || (0..5).map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char).collect::<String>();
+    (0..10).map(|_| format!("{}-{}", pick(), pick())).collect()
+}
+
+/// A code from the person's authenticator app or one of their recovery codes, each usable once (consumeTotp /
+/// consumeRecoveryCode). Some(false): authenticator code; Some(true): recovery code; None: no match.
+pub async fn consume_code(db: &sqlx::PgPool, keys: &Keys, uid: &str, code: &str) -> Result<Option<bool>, sqlx::Error> {
+    let row: Option<(Option<String>, Option<i32>)> = sqlx::query_as(r#"select "totpSecretEnc", "totpLastStep" from "User" where id = $1"#).bind(uid).fetch_optional(db).await?;
+    let Some((secret_enc, last_step)) = row else { return Ok(None) };
+    let code: String = code.trim().chars().take(20).collect();
+    if let Some(base32) = secret_enc.as_deref().and_then(|b| keys.decrypt(b)) {
+        if let Some(step) = verify_totp(&base32, &code, last_step.map(i64::from), chrono::Utc::now().timestamp()) {
+            // Each 30 s step works once, even if two requests race.
+            let r = sqlx::query(r#"update "User" set "totpLastStep" = $2 where id = $1 and ("totpLastStep" is null or "totpLastStep" < $2)"#)
+                .bind(uid).bind(step as i32).execute(db).await?;
+            if r.rows_affected() == 1 { return Ok(Some(false)); }
+        }
+    }
+    if looks_like_recovery_code(&code) {
+        let r = sqlx::query(r#"update "RecoveryCode" set "usedAt" = $3 where "userId" = $1 and "codeHash" = any($2) and "usedAt" is null"#)
+            .bind(uid).bind(keys.recovery_hashes(&code)).bind(crate::util::now()).execute(db).await?;
+        if r.rows_affected() == 1 { return Ok(Some(true)); }
+    }
+    Ok(None)
+}
 
 fn base32_decode(s: &str) -> Option<Vec<u8>> {
     const ALPHA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -189,6 +287,24 @@ mod tests {
         let mut bad = tag;
         bad[0] ^= 1;
         assert_eq!(gcm_open(&key, &[0; 12], &bad, &ct), None);
+    }
+
+    #[test]
+    fn gcm_seal_round_trip_and_base32() {
+        let key = [9u8; 32];
+        let iv = [3u8; 12];
+        let (ct, tag) = gcm_seal(&key, &iv, b"JBSWY3DPEHPK3PXP");
+        assert_eq!(gcm_open(&key, &iv, &tag, &ct).as_deref(), Some(&b"JBSWY3DPEHPK3PXP"[..]));
+        // Test case 14 again, sealing this time.
+        let (ct, tag) = gcm_seal(&[0; 32], &[0; 12], &[0; 16]);
+        assert_eq!(ct[0], 0xce);
+        assert_eq!(tag[0], 0xd0);
+        assert_eq!(base32_encode(b"12345678901234567890"), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+        assert_eq!(base32_decode(&base32_encode(&[0xff, 1, 2, 3, 4])).unwrap(), vec![0xff, 1, 2, 3, 4]);
+        let codes = new_recovery_codes();
+        assert_eq!(codes.len(), 10);
+        assert!(codes.iter().all(|c| looks_like_recovery_code(c)));
+        assert!(qr_svg(&new_secret("a@b.test").1).unwrap().starts_with("<?xml"));
     }
 
     #[test]
