@@ -4,6 +4,7 @@
 mod approvals;
 mod auth;
 mod leave;
+mod mfa;
 mod automations;
 mod boards;
 mod chat;
@@ -67,6 +68,7 @@ pub struct AppState {
     pub secret: Vec<u8>,
     pub secure_cookie: bool,
     pub logins: auth::LoginGuard,
+    pub mfa: auth::MfaGuard,
 }
 pub type Shared = Arc<AppState>;
 
@@ -99,11 +101,13 @@ async fn main() {
         secret: secret.into_bytes(),
         secure_cookie: std::env::var("COOKIE_SECURE").map(|v| v == "1").unwrap_or(false),
         logins: auth::LoginGuard::default(),
+        mfa: auth::MfaGuard::default(),
     });
 
     let api = Router::new()
         .route("/health", get(|| async { Json(json!({ "ok": true })) }))
         .route("/auth/login", post(auth::login))
+        .route("/auth/login/mfa", post(auth::login_mfa))
         .route("/auth/logout", post(auth::logout))
         .route("/me", get(auth::me))
         .route("/overview", get(overview::overview))

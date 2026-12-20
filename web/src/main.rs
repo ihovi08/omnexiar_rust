@@ -338,18 +338,50 @@ fn Login() -> impl IntoView {
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<api::ApiErr>);
     let busy = RwSignal::new(false);
-    let navigate = use_navigate();
+    // Two-factor step (login/2fa in the current app): shown after a right password on a two-factor account.
+    let mfa = RwSignal::new(false);
+    let recovery = RwSignal::new(false);
+    let code = RwSignal::new(String::new());
+    let code_error = RwSignal::new(None::<String>);
+    let nav = StoredValue::new_local(use_navigate());
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         busy.set(true);
-        let navigate = navigate.clone();
+        let navigate = nav.get_value();
         spawn_local(async move {
             let body = json!({ "email": email.get_untracked(), "password": password.get_untracked() });
             match api::post::<Value, _>("/api/auth/login", &body).await {
+                Ok(v) if v["mfa"].as_bool() == Some(true) => {
+                    password.set(String::new());
+                    error.set(None);
+                    code.set(String::new());
+                    code_error.set(None);
+                    recovery.set(false);
+                    mfa.set(true);
+                }
                 Ok(v) => navigate(v["home"].as_str().unwrap_or("/projects"), Default::default()),
                 Err(e) => {
                     password.set(String::new());
                     error.set(Some(e));
+                }
+            }
+            busy.set(false);
+        });
+    };
+    let verify = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        busy.set(true);
+        let navigate = nav.get_value();
+        spawn_local(async move {
+            match api::post::<Value, _>("/api/auth/login/mfa", &json!({ "code": code.get_untracked() })).await {
+                Ok(v) => navigate(v["home"].as_str().unwrap_or("/projects"), Default::default()),
+                Err(e) if e.restart => {
+                    mfa.set(false);
+                    error.set(Some(api::ApiErr { title: Some(e.error.clone()), ..e }));
+                }
+                Err(e) => {
+                    code.set(String::new());
+                    code_error.set(Some(e.error));
                 }
             }
             busy.set(false);
@@ -379,6 +411,45 @@ fn Login() -> impl IntoView {
                     <div class="lg:hidden mb-10">
                         <img src="/brand/omnexiar-lockup-white.svg" alt="Omnexiar" height="24" width="149" class="block w-auto select-none" style="height:24px" />
                     </div>
+                    <Show when=move || mfa.get()>
+                        <div class="flex flex-col gap-1 mb-4">
+                            <h2 class="h1 tracking-[-0.32px]">"Two-factor check"</h2>
+                            <p class="text-sm leading-[1.5] text-muted">"Enter the 6-digit code from your authenticator app."</p>
+                        </div>
+                        <div class="space-y-4">
+                            <form class="space-y-4" on:submit=verify>
+                                {move || if recovery.get() {
+                                    view! {
+                                        <div>
+                                            <label class="label" for="code">"Recovery code"</label>
+                                            <input class="input font-mono" id="code" name="code" autofocus required autocomplete="off" placeholder="xxxxx-xxxxx" maxlength="11"
+                                                prop:value=code on:input=move |e| code.set(event_target_value(&e)) />
+                                            <p class="text-xs leading-[1.5] text-muted mt-1">"Each recovery code works once."</p>
+                                        </div>
+                                    }.into_any()
+                                } else {
+                                    view! {
+                                        <div>
+                                            <label class="label" for="code">"Authentication code"</label>
+                                            <input class="input font-mono tracking-[0.2em] border-focus ring-2 ring-focus/25" id="code" name="code" autofocus required
+                                                inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="482 917"
+                                                prop:value=code on:input=move |e| code.set(event_target_value(&e)) />
+                                        </div>
+                                    }.into_any()
+                                }}
+                                {move || code_error.get().map(|m| view! { <p role="alert" class="text-sm text-delayed">{m}</p> })}
+                                <button class="btn-primary w-full" disabled=busy>{move || if busy.get() { "Verifying…" } else { "Verify and sign in" }}</button>
+                            </form>
+                            <div class="flex justify-between text-sm leading-[1.5]">
+                                <button type="button" class="text-brand-text font-medium hover:underline"
+                                    on:click=move |_| { recovery.update(|r| *r = !*r); code.set(String::new()); code_error.set(None); }>
+                                    {move || if recovery.get() { "Use authenticator app" } else { "Lost your phone? Use a recovery code" }}
+                                </button>
+                                <button type="button" class="text-muted hover:text-fg" on:click=move |_| { mfa.set(false); error.set(None); }>"Cancel"</button>
+                            </div>
+                        </div>
+                    </Show>
+                    <Show when=move || !mfa.get()>
                     <div class="flex flex-col gap-1 mb-4">
                         <h2 class="h1 tracking-[-0.32px]">"Welcome back"</h2>
                         <p class="text-sm leading-[1.5] text-muted">"Sign in to your Omnexiar workspace."</p>
@@ -412,6 +483,7 @@ fn Login() -> impl IntoView {
                         }}
                     </form>
                     <p class="text-sm leading-[1.5] text-muted mt-4">"New here? You’ll need an invitation from your workspace owner."</p>
+                    </Show>
                 </div>
             </div>
         </div>

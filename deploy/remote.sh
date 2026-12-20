@@ -38,14 +38,17 @@ DOMAIN=$(grep -E '^OMX_DOMAIN=' "$NEXT/.env.docker" | tail -1 | cut -d= -f2- | t
 say "Domain: $DOMAIN"
 if ! switched; then
   docker inspect "$NEXT_PG" >/dev/null 2>&1 || fail "Production Postgres ($NEXT_PG) isn't running."
-  # Two-factor sign-in isn't in the Rust build yet: those accounts can't sign in after the switch.
+  # Two-factor accounts sign in with the secrets the Next.js app saved, so the Rust app needs the same key(s):
+  # MFA_ENCRYPTION_KEY and/or AUTH_SECRET from the Next.js settings (copied into .env.rust, never printed).
+  MFA_KEYS=$(grep -cE '^(MFA_ENCRYPTION_KEY|AUTH_SECRET)=.' "$NEXT/.env.docker" || true)
   TFA=$(docker exec "$NEXT_PG" psql -U omnexiar -d omnexiar -Atc "select role || ': ' || count(*) from \"User\" where \"totpEnabledAt\" is not null and active group by role order by role" | tr '\n' ' ')
   TFA_OWNERS=$(docker exec "$NEXT_PG" psql -U omnexiar -d omnexiar -Atc "select count(*) from \"User\" where \"totpEnabledAt\" is not null and active and role = 'ADMIN'")
   NO_TFA_OWNERS=$(docker exec "$NEXT_PG" psql -U omnexiar -d omnexiar -Atc "select count(*) from \"User\" where \"totpEnabledAt\" is null and active and role = 'ADMIN'")
-  say "Accounts with two-factor sign-in (can't sign in to the Rust app): ${TFA:-none}"
-  say "Owners who can sign in to the Rust app: $NO_TFA_OWNERS"
-  if [ "$NO_TFA_OWNERS" = 0 ]; then
-    BLOCK="No owner could sign in after the switch (every active owner uses two-factor sign-in)."
+  say "Accounts with two-factor sign-in: ${TFA:-none}"
+  say "Two-factor keys found in the Next.js settings: $MFA_KEYS"
+  if [ "$MFA_KEYS" = 0 ]; then
+    say "Without a key, two-factor accounts can't sign in to the Rust app. Owners without two-factor: $NO_TFA_OWNERS"
+    [ "$NO_TFA_OWNERS" = 0 ] && BLOCK="No owner could sign in after the switch (two-factor key missing)."
   fi
 else
   say "Already on the Rust app (switched $(cat .switched))."
@@ -76,10 +79,10 @@ if [ ! -f .env.rust ]; then
     echo "POSTGRES_PASSWORD=$(rand 40)"
     echo "SESSION_SECRET=$(rand 48)"
     # Same document seal as the Next.js app, so contracts it sealed keep verifying and new ones match.
-    grep -E '^(SEAL_P12_BASE64|SEAL_P12_PASSPHRASE|SEAL_CONTACT|MAIL_FROM)=' "$NEXT/.env.docker" || true
+    grep -E '^(SEAL_P12_BASE64|SEAL_P12_PASSPHRASE|SEAL_CONTACT|MAIL_FROM|MFA_ENCRYPTION_KEY|AUTH_SECRET)=' "$NEXT/.env.docker" || true
   } > .env.rust
   chmod 600 .env.rust
-  say "Created .env.rust (new database password and session secret; seal settings copied from the Next.js stack)."
+  say "Created .env.rust (new database password and session secret; seal and two-factor settings copied from the Next.js stack)."
 fi
 grep -q '^SEAL_P12_BASE64=' .env.rust || say "Note: the Next.js stack has no SEAL_P12_BASE64; the Rust app makes its own seal certificate (kept in volume omnexiar-rust_appdata)."
 

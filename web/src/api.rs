@@ -14,6 +14,9 @@ pub struct ApiErr {
     pub detail: Option<String>,
     #[serde(default)]
     pub locked: bool,
+    /// The two-factor step ended (ticket expired or too many wrong codes): start again from the password.
+    #[serde(default)]
+    pub restart: bool,
     /// The HTTP status (404 shows the not-found page).
     #[serde(skip)]
     pub status: u16,
@@ -50,7 +53,7 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, ApiErr> {
 pub async fn post<T: DeserializeOwned, B: Serialize>(path: &str, body: &B) -> Result<T, ApiErr> {
     let req = Request::post(path).json(body).map_err(|e| ApiErr::msg(&e.to_string()))?;
     let r = req.send().await.map_err(|_| ApiErr::msg("Can't reach the server"))?;
-    read(r, path != "/api/auth/login").await
+    read(r, !path.starts_with("/api/auth/login")).await
 }
 
 /// A file as the raw request body (not multipart), so the server can cap the size while reading it.

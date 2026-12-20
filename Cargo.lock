@@ -1896,6 +1896,7 @@ dependencies = [
 name = "omnexiar-server"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "axum",
  "axum-extra",
  "base64",
@@ -1912,6 +1913,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "sqlx",
  "subtle",

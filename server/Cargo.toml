@@ -13,6 +13,9 @@ serde_json = "1"
 bcrypt = "0.17"
 hmac = "0.12"
 sha2 = "0.10"
+# Two-factor sign-in (mfa.rs): both already in the build through the contract seal crates.
+aes = "0.8"
+sha1 = "0.10"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"
