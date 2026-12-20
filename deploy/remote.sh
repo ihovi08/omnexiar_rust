@@ -31,10 +31,12 @@ wait_healthy() { # container
 switched() { [ -f .switched ]; }
 
 # ---------- checks (also run before every deploy) ----------
-[ -f "$NEXT/.env.docker" ] || fail "No Next.js stack in $NEXT (.env.docker missing)."
+# After the switch the Next.js stack may be gone (it was removed on 2026-12-20): settings come from .env.rust.
+if switched; then SETTINGS=.env.rust; else SETTINGS="$NEXT/.env.docker"; fi
+[ -f "$SETTINGS" ] || fail "Settings file $SETTINGS is missing."
 docker image inspect omnexiar-rust:latest >/dev/null 2>&1 || fail "Image omnexiar-rust:latest isn't loaded."
-DOMAIN=$(grep -E '^OMX_DOMAIN=' "$NEXT/.env.docker" | tail -1 | cut -d= -f2- | tr -d '"'"'")
-[ -n "$DOMAIN" ] || fail "OMX_DOMAIN isn't set in $NEXT/.env.docker."
+DOMAIN=$(grep -E '^OMX_DOMAIN=' "$SETTINGS" | tail -1 | cut -d= -f2- | tr -d '"'"'")
+[ -n "$DOMAIN" ] || fail "OMX_DOMAIN isn't set in $SETTINGS."
 say "Domain: $DOMAIN"
 if ! switched; then
   docker inspect "$NEXT_PG" >/dev/null 2>&1 || fail "Production Postgres ($NEXT_PG) isn't running."
@@ -59,6 +61,7 @@ df -h / | tail -1 | awk '{print "• Disk: " $3 " used of " $2 " (" $5 ")"}'
 # ---------- back to Next.js ----------
 if [ "$MODE" = back-to-next ]; then
   switched || fail "omnexiar.com isn't on the Rust app."
+  [ -f "$NEXT/.env.docker" ] || fail "The Next.js stack was removed from $NEXT; there is nothing to go back to (its last backup is in /opt/omnexiar-backups/final-next-20261220)."
   $DC stop caddy app
   next_dc up -d app caddy
   wait_healthy omnexiar-app-1 || fail "The Next.js app didn't become healthy — check: cd $NEXT && docker compose --env-file .env.docker logs app"
