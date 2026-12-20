@@ -202,6 +202,7 @@ pub async fn profile(State(state): State<Shared>, me: Me, Json(p): Json<ProfileI
         sqlx::query(r#"update "User" set "avatarData" = $2, "avatarVersion" = $3 where id = $1"#).bind(&me.id).bind(&a).bind(version).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    if p.avatar_data.is_some() { crate::avatars::forget_photos(); }
     ok("Profile saved.")
 }
 fn radix36(mut n: u64) -> String {

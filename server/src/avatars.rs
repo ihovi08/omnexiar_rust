@@ -41,10 +41,9 @@ pub async fn attach(db: &sqlx::PgPool, v: &mut serde_json::Value) -> Result<(), 
         for (_, id) in person_ids(o) { ids.insert(id); }
     });
     if ids.is_empty() { return Ok(()); }
-    let ids: Vec<String> = ids.into_iter().collect();
-    let rows: Vec<(String, String)> =
-        sqlx::query_as(r#"select id, "avatarVersion" from "User" where id = any($1) and "avatarVersion" is not null"#).bind(&ids).fetch_all(db).await?;
-    let map: std::collections::HashMap<String, String> = rows.into_iter().collect();
+    let all = photo_versions(db).await?;
+    let map: std::collections::HashMap<String, String> =
+        ids.into_iter().filter_map(|id| all.get(&id).map(|v| (id, v.clone()))).collect();
     walk(v, &mut |o| {
         for (key, id) in person_ids(o) {
             if let Some(url) = map.get(&id).and_then(|ver| photo_url(&id, Some(ver))) {
@@ -54,6 +53,24 @@ pub async fn attach(db: &sqlx::PgPool, v: &mut serde_json::Value) -> Result<(), 
     });
     Ok(())
 }
+
+type Versions = std::sync::Arc<std::collections::HashMap<String, String>>;
+static PHOTOS: std::sync::Mutex<Option<(std::time::Instant, Versions)>> = std::sync::Mutex::new(None);
+
+/// Every user's photo version, cached in memory for 60 seconds so API responses don't each need a database query.
+/// `forget_photos` clears it as soon as someone changes their photo.
+async fn photo_versions(db: &sqlx::PgPool) -> Result<Versions, ApiError> {
+    if let Some((at, v)) = PHOTOS.lock().unwrap().as_ref() {
+        if at.elapsed() < std::time::Duration::from_secs(60) { return Ok(v.clone()); }
+    }
+    let rows: Vec<(String, String)> =
+        sqlx::query_as(r#"select id, "avatarVersion" from "User" where "avatarVersion" is not null"#).fetch_all(db).await?;
+    let v: Versions = std::sync::Arc::new(rows.into_iter().collect());
+    *PHOTOS.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
+    Ok(v)
+}
+
+pub fn forget_photos() { *PHOTOS.lock().unwrap() = None; }
 
 /// (field to set, user id) pairs for one JSON object.
 fn person_ids(o: &serde_json::Map<String, serde_json::Value>) -> Vec<(String, String)> {

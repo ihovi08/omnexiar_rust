@@ -139,7 +139,7 @@ async fn main() {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is required");
     let secret = std::env::var("SESSION_SECRET").expect("SESSION_SECRET is required (32+ random characters)");
     assert!(secret.len() >= 32, "SESSION_SECRET must be at least 32 characters");
-    let db = PgPoolOptions::new().max_connections(10).connect(&url).await.expect("can't connect to Postgres");
+    let db = PgPoolOptions::new().max_connections(20).connect(&url).await.expect("can't connect to Postgres");
     let state: Shared = Arc::new(AppState {
         db,
         secret: secret.into_bytes(),
@@ -569,6 +569,7 @@ async fn main() {
     let app = Router::new()
         .nest("/api", api)
         .fallback_service(web)
+        .layer(middleware::from_fn(static_cache))
         // === avatars ===
         .layer(middleware::from_fn_with_state(state.clone(), avatars::with_photos))
         .layer(middleware::from_fn(same_origin))
@@ -582,6 +583,22 @@ async fn main() {
 }
 
 /// Writes must come from this site: a POST whose Origin isn't this host is refused (CSRF guard on top of SameSite=Lax).
+/// Browser caching for the web app. Trunk names the app files with a content hash (omnexiar-web-<hash>.js/.wasm/.css),
+/// so a new build always has new names: those are cached for a year without re-checking. Everything else outside
+/// /api (index.html, the app's routes) is re-checked each time, so a deploy shows up on the next load.
+async fn static_cache(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let mut res = next.run(req).await;
+    if path.starts_with("/api/") || !res.status().is_success() || res.headers().contains_key(axum::http::header::CACHE_CONTROL) {
+        return res;
+    }
+    let name = path.rsplit('/').next().unwrap_or("");
+    let hashed = name.rsplit_once('.').and_then(|(stem, _)| stem.rsplit_once('-')).map(|(_, h)| h.trim_end_matches("_bg")).is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    let value = if hashed { "public, max-age=31536000, immutable" } else { "no-cache" };
+    res.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static(value));
+    res
+}
+
 async fn same_origin(req: Request, next: Next) -> Response {
     // === api === The native app API and the MCP endpoint never read cookies (bearer tokens only), so there is no
     // session to forge; the MCP endpoint checks a browser Origin itself.
