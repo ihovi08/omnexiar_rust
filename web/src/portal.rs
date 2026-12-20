@@ -16,15 +16,18 @@ use serde_json::{json, Value};
 pub fn client_page(path: &str) -> bool {
     path == "/dashboard" || path == "/boards" || path == "/invoices" || path == "/contracts" || path == "/account" || path.starts_with("/sign/")
         || (path.starts_with("/boards/") && path != "/boards/portfolio" && path.matches('/').count() == 2)
+        || crate::pages_shared::client_path(path)
 }
 
-/// Client nav, in order: Overview, Boards, Chat, Notes, Invoices, Contracts, Shared (Chat, Notes and Shared aren't
-/// in the Rust build, so they're left out rather than linking to a staff page).
-pub const CLIENT_NAV: [(&str, &str, &str); 4] = [
+/// Client nav, in order: Overview, Boards, Chat, Notes, Invoices, Contracts, Shared (Chat isn't in the Rust build
+/// yet, so it's left out rather than linking to a staff page).
+pub const CLIENT_NAV: [(&str, &str, &str); 6] = [
     ("Overview", "/dashboard", crate::icons::NAV_OVERVIEW),
     ("Boards", "/boards", crate::icons::NAV_BOARDS),
+    ("Notes", "/notes", crate::icons::NAV_NOTES),
     ("Invoices", "/invoices", crate::icons::NAV_FINANCE),
     ("Contracts", "/contracts", crate::icons::NAV_CONTRACTS),
+    ("Shared", "/shared", crate::pages_shared::NAV_SHARED),
 ];
 
 fn is_client() -> Signal<Option<bool>> {
@@ -68,6 +71,7 @@ pub fn PortalRedirect() -> impl IntoView {
     let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
     let to = match parts.as_slice() {
         ["", "portal", "messages", ..] => "/dashboard".to_string(), // chat isn't in the Rust build
+        ["", "portal", "invoices", id] if crate::pages_shared::id_ok(id, 64) => format!("/invoices/{id}"),
         ["", "portal", "invoices", ..] => "/invoices".to_string(),
         _ => "/dashboard".to_string(),
     };
@@ -334,6 +338,7 @@ fn ClientBoardsHome() -> impl IntoView {
             <div class="grid gap-4 md:grid-cols-2">
                 {cards.iter().map(|p| { let (label, tag) = status_tag(&s(p, "status")); let name = s(p, "name"); let pct = p["pct"].as_i64().unwrap_or(0); let total = p["total"].as_i64().unwrap_or(0);
                     let team: Vec<String> = p["team"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                    let team_photos: Vec<Option<String>> = p["teamPhotos"].as_array().map(|a| a.iter().map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                     view! {
                     <section class="card p-6 flex flex-col gap-4 min-w-0" aria-label=name.clone()>
                         <div class="flex items-center gap-2">
@@ -347,7 +352,7 @@ fn ClientBoardsHome() -> impl IntoView {
                         {p["next"].as_str().map(|x| view! { <p class="text-xs leading-[1.5]">{format!("Next: {x}")}</p> })}
                         <div class="flex items-center gap-2">
                             {(!team.is_empty()).then(|| view! {
-                                <div class="flex items-center gap-1">{team.iter().map(|t| view! { <Avatar name=t.clone() size=24 /> }).collect_view()}</div>
+                                <div class="flex items-center gap-1">{team.iter().enumerate().map(|(i, t)| view! { <Avatar name=t.clone() size=24 photo=team_photos.get(i).cloned().flatten() /> }).collect_view()}</div>
                                 <p class="text-xs leading-[1.5] text-faint truncate">{format!("{company} team")}</p>
                             })}
                             <div class="flex-1"></div>
@@ -406,6 +411,10 @@ fn ClientBoardView() -> impl IntoView {
             }
         });
     });
+    // Live (ClientBoardView's board:changed): the team's changes show at once.
+    Effect::new(move |_| crate::live::join(format!("board:{}", params.with(|p| p.get("id").unwrap_or_default()))));
+    let live_reload = crate::live::debounced(move || { tick.try_update(|n| *n += 1); });
+    crate::live::on(move |name, _| if name == "board:changed" || name == "connect" { live_reload() });
     let view_kind = Memo::new(move |_| query.with(|q| q.get("view").filter(|v| v == "table").unwrap_or_else(|| "kanban".into())));
     let open_task = Memo::new(move |_| query.with(|q| q.get("task")));
     let filter = RwSignal::new(String::new());
@@ -490,7 +499,7 @@ fn ClientBoardView() -> impl IntoView {
                                                     <td class="py-2.5 pr-3"><span class=if b(&t, "done") { "tag-done" } else { "tag-progress" }>{cname}</span></td>
                                                     <td class="py-2.5 pr-3"><span class=format!("rounded-full px-2 py-0.5 text-xs leading-[1.3] font-medium {}", priority_style(&s(&t, "priority")))>{s(&t, "priority").to_lowercase()}</span></td>
                                                     <td class="py-2.5 pr-3 text-muted whitespace-nowrap">{match t["due"].as_str() { Some(d) => d_mmm_y(d).into_any(), None => view! { <span class="text-faint">"—"</span> }.into_any() }}</td>
-                                                    <td class="py-2.5">{match t["assignee"].as_str() { Some(a) => view! { <span class="flex items-center gap-2"><Avatar name=a.to_string() size=24 />{a.to_string()}</span> }.into_any(), None => view! { <span class="text-faint">"—"</span> }.into_any() }}</td>
+                                                    <td class="py-2.5">{match t["assignee"].as_str() { Some(a) => view! { <span class="flex items-center gap-2"><Avatar name=a.to_string() size=24 photo=t["assigneePhoto"].as_str().map(String::from) />{a.to_string()}</span> }.into_any(), None => view! { <span class="text-faint">"—"</span> }.into_any() }}</td>
                                                 </tr>
                                             }}).collect_view()}
                                         </tbody>
@@ -529,7 +538,7 @@ fn task_card(t: &Value, active: bool, open: Callback<Option<String>>) -> impl In
                 <span class=format!("rounded-full px-2 py-0.5 text-xs leading-[1.3] font-medium {}", priority_style(&s(t, "priority")))>{s(t, "priority").to_lowercase()}</span>
                 {(t["checkTotal"].as_i64().unwrap_or(0) > 0).then(|| view! { <span class="flex items-center gap-1"><Svg html=lucide(lucide::CHECK, "size-3 text-subtle") />{format!("{}/{}", t["checkDone"], t["checkTotal"])}</span> })}
                 <span class="flex items-center gap-1"><Svg html=lucide(MESSAGE_SQ, "size-3 text-subtle") />{t["comments"].as_i64().unwrap_or(0)}</span>
-                {t["assignee"].as_str().map(|a| view! { <span class="ml-auto"><Avatar name=a.to_string() size=24 /></span> })}
+                {t["assignee"].as_str().map(|a| view! { <span class="ml-auto"><Avatar name=a.to_string() size=24 photo=t["assigneePhoto"].as_str().map(String::from) /></span> })}
             </span>
         </button>
     }
@@ -551,10 +560,16 @@ fn ClientTaskDrawer(task_id: String, close: Callback<()>, changed: Callback<()>)
     let error = RwSignal::new(None::<String>);
     let pending = RwSignal::new(false);
     let tid = StoredValue::new(task_id.clone());
-    spawn_local(async move {
-        let r = api::get::<Value>(&format!("/api/portal/tasks/{task_id}")).await;
-        task.try_set(Some(r.ok()));
-    });
+    let load = move || {
+        let Some(task_id) = tid.try_get_value() else { return };
+        spawn_local(async move {
+            let r = api::get::<Value>(&format!("/api/portal/tasks/{task_id}")).await;
+            task.try_set(Some(r.ok()));
+        });
+    };
+    load();
+    let live_load = crate::live::debounced(move || crate::live::when_not_typing("aside[role=dialog]", load));
+    crate::live::on(move |name, _| if name == "board:changed" || name == "connect" { live_load() });
     let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { close.run(()) });
     on_cleanup(move || esc.remove());
     let send = move || {
@@ -597,7 +612,7 @@ fn ClientTaskDrawer(task_id: String, close: Callback<()>, changed: Callback<()>)
                                     <p class="rounded-lg bg-progress-bg px-3 py-2 text-xs leading-[1.5] text-brand-soft">"The team updates this task. You can read it and add comments."</p>
                                     <dl class="grid grid-cols-2 gap-x-6 gap-y-5 text-sm leading-[1.5]">
                                         {field("Status", false, s(&t, "status").into_any())}
-                                        {field("Assignee", false, match t["assignee"].as_str() { Some(a) => view! { <span class="flex items-center gap-2"><Avatar name=a.to_string() size=24 />{a.to_string()}</span> }.into_any(), None => dash() })}
+                                        {field("Assignee", false, match t["assignee"].as_str() { Some(a) => view! { <span class="flex items-center gap-2"><Avatar name=a.to_string() size=24 photo=t["assigneePhoto"].as_str().map(String::from) />{a.to_string()}</span> }.into_any(), None => dash() })}
                                         {field("Priority", false, format!("{}{}", &pr.get(..1).unwrap_or(""), pr.get(1..).unwrap_or("").to_lowercase()).into_any())}
                                         {field("Due date", false, match t["due"].as_str() { Some(d) => d_mmm_y(d).into_any(), None => dash() })}
                                         {field("Labels", true, if labels.is_empty() { dash() } else { labels.join(", ").into_any() })}
@@ -625,7 +640,7 @@ fn ClientTaskDrawer(task_id: String, close: Callback<()>, changed: Callback<()>)
                                         {comments.is_empty().then(|| view! { <li class="text-xs leading-[1.5] text-muted">"No comments yet. Ask the team a question or leave feedback."</li> })}
                                         {comments.iter().map(|c| { let a = c["author"].clone(); let files = arr(c, "files"); view! {
                                             <li class="flex gap-2">
-                                                <Avatar name=s(&a, "name") size=24 />
+                                                <Avatar name=s(&a, "name") size=24 photo=a["photo"].as_str().map(String::from) />
                                                 <div class="min-w-0 flex-1">
                                                     <p class="text-xs leading-[1.5]"><span class="font-semibold">{if b(&a, "you") { "You".to_string() } else { s(&a, "name") }}</span>" "<time datetime=s(c, "at") class="text-muted">{ago(&s(c, "at"))}</time></p>
                                                     {(!s(c, "body").is_empty()).then(|| view! { <p class="text-xs leading-[1.5] whitespace-pre-wrap break-words">{s(c, "body")}</p> })}

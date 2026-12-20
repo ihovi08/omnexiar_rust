@@ -1,5 +1,6 @@
-//! Chat (src/app/(app)/chat and src/components/chat/ChatView.tsx): the desktop messenger. Live updates come from
-//! polling (the open chat every 3 s, the chat list every 10 s, paused while the tab is hidden) instead of websockets.
+//! Chat (src/app/(app)/chat and src/components/chat/ChatView.tsx): the desktop messenger. Live updates come through
+//! the live link (live.rs); polling (the open chat every 3 s, the chat list every 10 s, paused while the tab is
+//! hidden) stays as the fallback and slows down while the link is up.
 use crate::api;
 use crate::chat_icons::{self as ci, ic};
 use crate::chat_parts::*;
@@ -344,7 +345,12 @@ fn Chat(p: Page) -> impl IntoView {
             }
         });
     };
-    let h1 = set_interval_with_handle(poll, Duration::from_millis(3000)).ok();
+    // With the live link up (live.rs) changes arrive at once, so the poll is only a fallback: every 15 s then.
+    let ticks = StoredValue::new(0u32);
+    let h1 = set_interval_with_handle(move || {
+        ticks.update_value(|t| *t += 1);
+        if !crate::live::connected() || ticks.get_value() % 5 == 0 { poll(); }
+    }, Duration::from_millis(3000)).ok();
 
     // Poll the chat list (unread counts, previews, presence, new chats); a mention elsewhere shows a toast.
     let me_name = p.me.name.clone();
@@ -376,7 +382,28 @@ fn Chat(p: Page) -> impl IntoView {
             if online.with_untracked(|o| o != &on) { online.set(on); }
         });
     };
-    let h2 = set_interval_with_handle(poll_nav, Duration::from_millis(10000)).ok();
+    let nav_ticks = StoredValue::new(0u32);
+    let poll_nav_live = poll_nav.clone();
+    let h2 = set_interval_with_handle(move || {
+        nav_ticks.update_value(|t| *t += 1);
+        if !crate::live::connected() || nav_ticks.get_value() % 3 == 0 { poll_nav(); }
+    }, Duration::from_millis(10000)).ok();
+
+    // Live (the Socket.IO events of ChatView): this chat reloads at once when a message, edit, reaction or member
+    // change lands, when someone types (and again when "typing" runs out) and when the others read it ("Seen");
+    // the chat list on activity in any chat and when someone comes online. A follow-up poll catches a change that
+    // landed while a poll was already on its way.
+    crate::live::join(format!("channel:{}", p.channel.id));
+    crate::live::on(move |name, d| {
+        let here = s.cid.try_get_value().is_some_and(|c| d["channelId"].as_str() == Some(c.as_str()));
+        match name {
+            "channel:changed" | "channel:read" if here => { poll(); set_timeout(poll, Duration::from_millis(700)); }
+            "typing" if here => { poll(); set_timeout(poll, Duration::from_millis(3700)); }
+            "channel:activity" | "presence" => poll_nav_live(),
+            "connect" => { poll(); poll_nav_live(); }
+            _ => {}
+        }
+    });
     on_cleanup(move || { if let Some(h) = h1 { h.clear() } if let Some(h) = h2 { h.clear() } });
 
     // Shared cards: resolve the ones not seen yet (as this viewer may see them).
@@ -470,7 +497,7 @@ fn Chat(p: Page) -> impl IntoView {
                     <div class="group relative">
                         <A href=format!("/chat/{}", n.id) attr:aria-current=active.then_some("page") on:click=move |_| show_nav.set(false)
                             attr:class=if active { "flex items-center gap-2.5 px-2.5 py-2 rounded-lg border bg-brand-subtle border-selected" } else { "flex items-center gap-2.5 px-2.5 py-2 rounded-lg border border-transparent hover:bg-surface-2" }>
-                            {if n.is_direct { view! { <Av name=n.name.clone() size=36 online=on_sig /> }.into_any() } else { channel_avatar(n.is_private, 36).into_any() }}
+                            {if n.is_direct { view! { <Av name=n.name.clone() size=36 online=on_sig photo=n.photo.clone() /> }.into_any() } else { channel_avatar(n.is_private, 36).into_any() }}
                             <span class="flex-1 min-w-0 flex flex-col gap-0.5">
                                 <span class="flex items-center gap-1.5 min-w-0">
                                     <span class=if unread_shown { "text-sm leading-[1.5] truncate font-semibold text-fg" } else { "text-sm leading-[1.5] truncate font-medium text-fg" }>{n.name.clone()}</span>
@@ -600,7 +627,7 @@ fn Chat(p: Page) -> impl IntoView {
                                     {move || { let c = dm_candidates(); let none = c.is_empty(); view! {
                                         {c.into_iter().map(|u| { let id = u.id.clone(); let oid = u.id.clone(); view! {
                                             <button class="w-full flex items-center gap-2.5 px-2 h-10 rounded-md text-sm text-fg hover:bg-surface" on:click=move |_| open_direct(id.clone())>
-                                                <Av name=u.name.clone() size=24 online=Signal::derive(move || online.with(|s| s.contains(&oid).then_some(true))) /><span class="flex-1 text-left truncate">{u.name.clone()}</span>
+                                                <Av name=u.name.clone() size=24 online=Signal::derive(move || online.with(|s| s.contains(&oid).then_some(true))) photo=u.photo.clone() /><span class="flex-1 text-left truncate">{u.name.clone()}</span>
                                             </button>
                                         } }).collect_view()}
                                         {none.then(|| view! { <p class="px-2 py-2 text-xs leading-[1.5] text-faint">"You already have a chat with everyone you can message."</p> })}
@@ -627,7 +654,7 @@ fn Chat(p: Page) -> impl IntoView {
                         <Svg html=ic(ci::L_MENU, "size-5") />
                         {let ut = unread_total.clone(); move || (ut() > 0).then(|| view! { <span class="absolute top-1 right-1 size-2 rounded-full bg-delayed"></span> })}
                     </button>
-                    {if ch.is_direct { let oid = ch.other_user_id.clone(); view! { <Av name=ch.name.clone() size=40 online=Signal::derive(move || oid.as_ref().map(|o| online.with(|s| s.contains(o)))) /> }.into_any() } else { channel_avatar(ch.is_private, 40).into_any() }}
+                    {if ch.is_direct { let oid = ch.other_user_id.clone(); view! { <Av name=ch.name.clone() size=40 online=Signal::derive(move || oid.as_ref().map(|o| online.with(|s| s.contains(o)))) photo=ch.photo.clone() /> }.into_any() } else { channel_avatar(ch.is_private, 40).into_any() }}
                     <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-2 min-w-0">
                             <h1 class="text-base font-semibold leading-[1.4] truncate">{ch.name.clone()}</h1>
@@ -696,7 +723,7 @@ fn Chat(p: Page) -> impl IntoView {
                             </For>
                             {move || typing.with(|tp| tp.first().cloned()).map(|ty| view! {
                                 <div class="flex items-end gap-3 pt-2" aria-label=typing_line()>
-                                    <Av name=ty.name.clone() size=32 />
+                                    <Av name=ty.name.clone() size=32 photo=ty.photo.clone() />
                                     <div class="h-9 px-3.5 rounded-xl rounded-tl-[4px] bg-surface-2 flex items-center gap-1" aria-hidden="true">
                                         <span class="size-1.5 rounded-full bg-muted"></span><span class="size-1.5 rounded-full bg-muted/70"></span><span class="size-1.5 rounded-full bg-muted/40"></span>
                                     </div>
@@ -937,7 +964,7 @@ fn MessageRow(s: S, m: Msg, compact: bool, seen: bool, narrow: bool, on_thread: 
         <div class=format!("group flex gap-3 {} {}", if mine { "justify-end" } else { "" }, if compact { "pt-0.5" } else { "pt-2" })>
             {(!mine).then(|| view! {
                 <div class="w-8 shrink-0">
-                    {if !compact { view! { <Av name=m.author.name.clone() size=32 /> }.into_any() } else { view! { <span class="hidden group-hover:block text-[11px] leading-[1.5] text-faint pt-2 tabular-nums">{time.clone()}</span> }.into_any() }}
+                    {if !compact { view! { <Av name=m.author.name.clone() size=32 photo=m.author.photo.clone() /> }.into_any() } else { view! { <span class="hidden group-hover:block text-[11px] leading-[1.5] text-faint pt-2 tabular-nums">{time.clone()}</span> }.into_any() }}
                 </div>
             })}
             <div class=format!("min-w-0 flex flex-col gap-1 {} {width}", if mine { "items-end" } else { "items-start" })>
@@ -1173,7 +1200,7 @@ fn Composer(s: S, parent: Option<String>, placeholder: String, attach: bool, ext
                 {move || { let m = matches(); (!m.is_empty()).then(|| view! {
                     <div class="absolute bottom-full mb-1 left-3 card py-1 w-64 z-20">
                         {m.into_iter().map(|u| { let u2 = u.clone(); view! {
-                            <button on:mousedown=move |e| { e.prevent_default(); pick(u2.clone()); } class="w-full flex items-center gap-2 px-3 h-11 text-sm hover:bg-surface-2"><Av name=u.name.clone() size=20 />{u.name.clone()}</button>
+                            <button on:mousedown=move |e| { e.prevent_default(); pick(u2.clone()); } class="w-full flex items-center gap-2 px-3 h-11 text-sm hover:bg-surface-2"><Av name=u.name.clone() size=20 photo=u.photo.clone() />{u.name.clone()}</button>
                         } }).collect_view()}
                     </div>
                 }) }}

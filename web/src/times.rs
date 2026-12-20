@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 
 mod reports;
 use reports::ReportsTab;
+// Phone layouts (below md) for Track, Calendar, Timesheet and Approvals, plus the section tabs on every tab.
+#[path = "times_mobile.rs"]
+mod mobile;
 
 // ───────────── Data (GET /api/times/tabs, /api/times/track) ─────────────
 
@@ -270,9 +273,25 @@ pub fn TimesPage() -> impl IntoView {
     provide_context(SubtitleOverride(custom_sub));
     let asking = RwSignal::new(false);
     provide_context(TimeOffAsk(asking));
-    view! {
-        <div class="page space-y-8">
-            <div class="flex flex-wrap lg:flex-nowrap items-start gap-4 [&>*:not(:first-child)]:shrink-0">
+    // Phones (below md): section tabs on every tab; Track, Calendar, Timesheet and Approvals get their own layouts.
+    let phone = mobile::use_phone();
+    let loaded = Memo::new(move |_| tabs.with(|t| matches!(t, Some(Ok(_)))));
+    let phone_tab = Memo::new(move |_| phone.get() && loaded.get() && mobile::has_phone_layout(&tab.get()));
+    let desc = Signal::derive(move || {
+        let t = tab.get();
+        match t.as_str() {
+            "calendar" => "See entries on a time grid and log empty time.".to_string(),
+            "sheet" => "Review the pay period, fix hours, submit for approval.".to_string(),
+            _ => match custom_sub.get() { Some(c) if t == "approvals" || t == "reports" => c, _ => subtitle(&t).to_string() },
+        }
+    });
+    move || if phone_tab.get() {
+        let t = tabs.with(|t| t.clone().and_then(|t| t.ok())).unwrap_or_default();
+        view! { <mobile::PhoneTab tab=tab tabs=t desc=desc /> }.into_any()
+    } else { view! {
+        {move || phone.get().then(|| tabs.with(|t| t.clone().and_then(|t| t.ok()))).flatten().map(|t| view! { <mobile::SectionTabs tabs=t active=tab.get() description=desc /> })}
+        <div class="page space-y-8 max-md:pt-4">
+            <div class="max-md:hidden flex flex-wrap lg:flex-nowrap items-start gap-4 [&>*:not(:first-child)]:shrink-0">
                 <div class="mr-auto min-w-0 lg:flex-1">
                     <h1 class="h1">"Times"</h1>
                     {move || {
@@ -306,6 +325,7 @@ pub fn TimesPage() -> impl IntoView {
                     }
                 })}
             </div>
+            {move || (tab.get() == "timeoff").then(|| view! { <div class="md:hidden"><button type="button" class=PRIMARY_S on:click=move |_| asking.set(true)>"Request time off"</button></div> })}
             {move || match tabs.get() {
                 None => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
                 Some(Err(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
@@ -326,7 +346,7 @@ pub fn TimesPage() -> impl IntoView {
                 }.into_any(),
             }}
         </div>
-    }
+    }.into_any() }
 }
 
 // ───────────── Track ─────────────
@@ -2228,6 +2248,8 @@ struct TabsReload(Callback<()>);
 struct ApRow {
     user_id: String,
     name: String,
+    #[serde(default)]
+    photo: Option<String>,
     title: String,
     week1_sec: i64,
     week2_sec: i64,
@@ -2410,7 +2432,7 @@ fn approvals_body(d: Approvals, ui: Ui, confirm_all: RwSignal<bool>, send_back: 
                                 <tr class="border-t border-line">
                                     <td class="pt-4 pb-4 pl-6 pr-2">
                                         <span class="flex items-center gap-2">
-                                            <crate::Avatar name=r.name.clone() size=32 />
+                                            <crate::Avatar name=r.name.clone() size=32 photo=r.photo.clone() />
                                             <span class="min-w-0"><span class="block font-semibold leading-[1.5] truncate">{r.name.clone()}</span><span class="block text-xs leading-[1.5] text-muted truncate mt-0.5">{r.title.clone()}</span></span>
                                         </span>
                                     </td>
@@ -2584,6 +2606,8 @@ struct TmTask {
 struct TmPerson {
     user_id: String,
     name: String,
+    #[serde(default)]
+    photo: Option<String>,
     sub: String,
     status: String,
     status_label: String,
@@ -2756,7 +2780,7 @@ fn team_body(t: Team, filter: RwSignal<String>, sort: RwSignal<String>, menu: Rw
                                         <tr class="border-t border-line">
                                             <td class="pt-[18px] pb-[17px] pl-6 pr-2">
                                                 <span class="flex items-center gap-3">
-                                                    <crate::Avatar name=p.name.clone() size=32 />
+                                                    <crate::Avatar name=p.name.clone() size=32 photo=p.photo.clone() />
                                                     <span class="min-w-0">
                                                         <span class="block font-semibold leading-[1.5] truncate">{p.name.clone()}</span>
                                                         <span class="block text-xs leading-[1.5] text-muted truncate mt-0.5">{p.sub.clone()}</span>
@@ -2831,11 +2855,11 @@ struct PlBucket { name: String, sub: String }
 #[derive(Clone, Deserialize)]
 struct PlCell { h: i64, cap: i64, leave: Option<String> }
 #[derive(Clone, Deserialize)]
-struct PlRow { id: String, name: String, cells: Vec<PlCell> }
+struct PlRow { id: String, name: String, cells: Vec<PlCell>, #[serde(default)] photo: Option<String> }
 #[derive(Clone, Deserialize)]
 struct PlProject { id: String, name: String, color: String, hours: i64 }
 #[derive(Clone, Deserialize)]
-struct PlFree { id: String, name: String, title: String, free: i64 }
+struct PlFree { id: String, name: String, title: String, free: i64, #[serde(default)] photo: Option<String> }
 #[derive(Clone, Deserialize)]
 struct PlOpt { id: String, name: String }
 #[derive(Clone, Deserialize)]
@@ -2973,7 +2997,7 @@ fn planning_body(p: Planning, booking: RwSignal<Option<BookOpen>>) -> impl IntoV
                                 <tbody>
                                     {p.rows.iter().map(|r| view! {
                                         <tr data-person=r.id.clone()>
-                                            <td class="text-xs"><span class="flex items-center gap-2"><crate::Avatar name=r.name.clone() size=24 /><span class="truncate">{r.name.clone()}</span></span></td>
+                                            <td class="text-xs"><span class="flex items-center gap-2"><crate::Avatar name=r.name.clone() size=24 photo=r.photo.clone() /><span class="truncate">{r.name.clone()}</span></span></td>
                                             {r.cells.iter().map(|c| match &c.leave {
                                                 Some(l) => view! {
                                                     <td class="rounded-md px-2.5 py-2.5 align-top bg-surface-2">
@@ -3033,7 +3057,7 @@ fn planning_body(p: Planning, booking: RwSignal<Option<BookOpen>>) -> impl IntoV
                                         <ul class="mt-4 space-y-4" aria-label="Free people">
                                             {p.free.iter().map(|f| view! {
                                                 <li data-person=f.id.clone() class="flex items-center gap-3">
-                                                    <crate::Avatar name=f.name.clone() size=32 />
+                                                    <crate::Avatar name=f.name.clone() size=32 photo=f.photo.clone() />
                                                     <span class="flex-1 min-w-0"><span class="block text-sm font-semibold leading-[1.5] truncate">{f.name.clone()}</span><span class="block text-xs text-muted truncate">{f.title.clone()}</span></span>
                                                     <span class="text-xs text-brand-text tabular-nums">{format!("{} h", f.free)}</span>
                                                 </li>
@@ -3137,7 +3161,7 @@ struct ToDay { day: u32, weekend: bool, holiday: Option<String>, today: bool }
 struct ToBar { id: String, from: u32, to: u32, kind: String, label: String, title: String }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ToRow { user_id: String, name: String, bars: Vec<ToBar> }
+struct ToRow { user_id: String, name: String, bars: Vec<ToBar>, #[serde(default)] photo: Option<String> }
 #[derive(Clone, Deserialize)]
 struct ToInfo { kind: String, text: String }
 #[derive(Clone, Deserialize)]
@@ -3302,7 +3326,7 @@ fn timeoff_body(v: TimeOffView, run: impl Fn(String, Value) + Copy + 'static, de
                             {v.rows.iter().enumerate().map(|(i, r)| view! {
                                 <div class="contents" data-person=r.user_id.clone()>
                                     <span class="flex items-center gap-2 min-w-0 pr-2" style=format!("grid-column:1;grid-row:{}", i + 2)>
-                                        <crate::Avatar name=r.name.clone() size=24 />
+                                        <crate::Avatar name=r.name.clone() size=24 photo=r.photo.clone() />
                                         <span class="text-xs leading-[1.5] truncate">{r.name.clone()}</span>
                                     </span>
                                     <span aria-hidden="true" class="self-end h-px bg-line/50" style=format!("grid-column:1 / -1;grid-row:{}", i + 2)></span>

@@ -1218,6 +1218,7 @@ fn setup_page(d: Value, _data: Data) -> AnyView {
                 </span>
             </span>
         }).render(view! { <ol class="flex flex-col">{rows}</ol> })}
+        <crate::pages_import::ImportData />
     }.into_any()
 }
 

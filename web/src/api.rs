@@ -5,6 +5,20 @@ use serde_json::Value;
 
 /// Signed out: the page is already on its way to the sign-in screen.
 pub const SIGNED_OUT: &str = "__signed_out__";
+/// The server's answer while a required two-factor setup is pending (auth.rs MFA_SETUP_FIRST).
+pub const MFA_SETUP_FIRST: &str = "Set up two-factor authentication first";
+
+/// Opens the required two-factor setup (/settings?enforce=2fa) once. Many calls can be refused at the same time (the
+/// Shell's /api/me, the bell, live updates, the search palette); a second navigation would abort the first, and on the
+/// setup screen itself it would reload the page forever.
+pub fn open_mfa_setup() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    let loc = leptos::prelude::window().location();
+    let on_setup = loc.pathname().map(|p| p == "/settings").unwrap_or(false) && loc.search().map(|s| s.contains("enforce=2fa")).unwrap_or(false);
+    if on_setup || STARTED.swap(true, Ordering::SeqCst) { return; }
+    let _ = loc.replace("/settings?enforce=2fa");
+}
 
 /// An error the server explained: `title`/`detail` drive the sign-in alert, `error` is the plain message.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -30,8 +44,14 @@ async fn read<T: DeserializeOwned>(r: Response, redirect_on_401: bool) -> Result
     let status = r.status();
     let v: Value = r.json().await.unwrap_or(Value::Null);
     if status == 401 && redirect_on_401 {
+        // Through /api/auth/expired, which clears a session cookie that no longer belongs to a usable account.
         let loc = leptos::prelude::window().location();
-        let _ = loc.set_href("/login");
+        let _ = loc.set_href("/api/auth/expired");
+        return Err(ApiErr::msg(SIGNED_OUT));
+    }
+    // A role that requires two-factor without it set up yet: only the setup screen works (requireUser in lib/auth.ts).
+    if status == 403 && redirect_on_401 && v["error"].as_str() == Some(MFA_SETUP_FIRST) {
+        open_mfa_setup();
         return Err(ApiErr::msg(SIGNED_OUT));
     }
     if !(200..300).contains(&status) {

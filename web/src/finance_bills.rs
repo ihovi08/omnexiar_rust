@@ -167,6 +167,7 @@ fn MyInvoices(d: Value, reload: Callback<()>) -> impl IntoView {
                 <div class="flex flex-col gap-2 min-w-[200px]">
                     <p class="text-xs text-muted">"Paid to"</p>
                     <p class="text-sm">{s(&d, "bank")}</p>
+                    <crate::wise_ui::BankDetailsButton payee="subcontractor" target="me" has=b(&d, "hasBank") wise=b(&d, "wise") currency=s(&d, "currency") done=reload />
                 </div>
             </section>
             {ready.clone().map(|r| view! {

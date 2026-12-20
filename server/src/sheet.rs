@@ -61,7 +61,7 @@ pub(crate) async fn can_review(state: &Shared, me: &Me, owner: &str) -> Result<b
 }
 
 /// live.reviewersFor: the person's active manager, else every active owner but them.
-async fn reviewers_for(state: &Shared, user_id: &str) -> Result<Vec<Option<String>>, ApiError> {
+pub(crate) async fn reviewers_for(state: &Shared, user_id: &str) -> Result<Vec<Option<String>>, ApiError> {
     let admins = || async {
         let rows: Vec<(String,)> = sqlx::query_as(r#"select id from "User" where role = 'ADMIN' and active and id <> $1"#).bind(user_id).fetch_all(&state.db).await?;
         Ok::<_, ApiError>(rows.into_iter().map(|r| Some(r.0)).collect::<Vec<_>>())

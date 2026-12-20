@@ -256,20 +256,44 @@ pub(crate) fn PayerActions(p: Value, kind: &'static str, reload: Callback<()>) -
     let b3 = base.clone();
     let b4 = base.clone();
     let p2 = p.clone();
+    // === wise === Pay with Wise (BillActions / StaffPayActions ExpenseActions).
+    let w = p["wise"].clone();
+    let can_wise = b(&w, "canWise");
+    let wise_pending = w["pending"].clone();
+    let has_pending = !wise_pending.is_null();
+    let pending_wise = pending_wise || has_pending;
+    let wise_open = RwSignal::new(false);
+    let wise_title = format!("{} {name} with Wise", if waiting { "Approve and pay" } else { "Pay" });
+    let refresh = format!("/api/{}/{}/refresh", if kind == "bills" { "bill-payments" } else { "payouts" }, s(&wise_pending, "id"));
+    let (b5, b6) = (base.clone(), base.clone());
+    let due_text = s(&p, "dueText");
     view! {
         <div class="flex flex-wrap gap-2 max-md:flex-col">
             {waiting.then(|| view! {
                 <button type="button" class=format!("btn-primary btn-sm {PHONE_BTN}") disabled=move || busy.get()
                     on:click=move |_| run(t, format!("{b1}/approve"), json!({}), busy, done)>"Approve"</button>
-                <button type="button" class=format!("btn-secondary btn-sm {PHONE_BTN}") disabled=move || busy.get() on:click=move |_| dialog.set(true)>"Approve and record payment"</button>
+                <button type="button" class=format!("btn-secondary btn-sm {PHONE_BTN}") disabled=move || busy.get()
+                    on:click=move |_| if can_wise { wise_open.set(true) } else { dialog.set(true) }>{if can_wise { "Approve and pay with Wise" } else { "Approve and record payment" }}</button>
+            })}
+            {(approved && !has_pending && can_wise).then(|| view! {
+                <button type="button" class=format!("btn-primary btn-sm {PHONE_BTN}") disabled=move || busy.get() on:click=move |_| wise_open.set(true)>"Pay with Wise"</button>
             })}
             {approved.then(|| view! {
-                <button type="button" class=format!("btn-primary btn-sm {PHONE_BTN}") disabled=move || busy.get() on:click=move |_| dialog.set(true)>"Record payment"</button>
+                <button type="button" class=format!("{} btn-sm {PHONE_BTN}", if can_wise && !has_pending { "btn-secondary" } else { "btn-primary" }) disabled=move || busy.get() on:click=move |_| dialog.set(true)>"Record payment"</button>
             })}
+            {has_pending.then(|| crate::wise_ui::pending_buttons(&wise_pending, "Approve this transfer in Wise", refresh.clone(), busy, done))}
             {(waiting || (approved && !pending_wise)).then(|| view! {
                 <button type="button" class=format!("btn-ghost btn-sm {PHONE_BTN}") disabled=move || busy.get() on:click=move |_| asking.set(true)>"Send back"</button>
             })}
             {p["wiseNote"].as_str().map(|n| view! { <p class="basis-full text-xs leading-[1.5] text-muted">{n.to_string()}</p> })}
+            {(waiting || approved).then(|| w["wiseHint"].as_str().map(|n| view! { <p class="basis-full text-xs leading-[1.5] text-muted">{n.to_string()}</p> })).flatten()}
+            {(waiting && can_wise).then(|| view! {
+                <button type="button" class="basis-full self-start text-xs text-muted hover:text-fg hover:underline min-h-9" disabled=move || busy.get() on:click=move |_| dialog.set(true)>"Paid another way? Approve and record payment"</button>
+            })}
+            {move || wise_open.get().then(|| view! {
+                <crate::wise_ui::WiseDialog title=wise_title.clone() due_text=due_text.clone() path=format!("{b5}/wise") approve=waiting.then(|| format!("{b6}/approve"))
+                    close=Callback::new(move |_| wise_open.set(false)) done=reload />
+            })}
             {move || dialog.get().then(|| view! {
                 <RecordDialog title=title.clone() description=desc.clone() id_prefix=prefix p=p2.clone() path=format!("{b2}/payments")
                     approve=waiting.then(|| format!("{b3}/approve")) close=Callback::new(move |_| dialog.set(false)) done=reload />

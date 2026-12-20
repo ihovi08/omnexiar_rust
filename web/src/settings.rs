@@ -253,6 +253,8 @@ pub(crate) fn unsaved_bar(dirty: Signal<bool>, saving: Signal<bool>, save: Callb
 /// POST with a toast: the server's `ok` text (or `fallback`) on success, its error otherwise. Returns the answer.
 thread_local! { static TOASTS: std::cell::Cell<Option<ui::Toasts>> = const { std::cell::Cell::new(None) }; }
 /// The shell's toasts, also from async code (spawn_local runs outside the component tree, where use_context fails).
+/// Pages outside the Settings layout that reuse its rows (a client's /account) keep the toasts reachable from tasks.
+pub(crate) fn remember_toasts() { TOASTS.with(|c| c.set(Some(ui::toasts()))); }
 pub(crate) fn tt() -> ui::Toasts { use_context::<ui::Toasts>().or_else(|| TOASTS.with(|c| c.get())).unwrap_or_else(ui::toasts) }
 
 pub(crate) async fn act(path: &str, body: &Value, ok_text: Option<&str>) -> Option<Value> {
@@ -273,7 +275,7 @@ const MONTH_LONG: [&str; 12] = ["January", "February", "March", "April", "May", 
 fn month_year(iso: &str) -> String { let d = ui::date(iso); format!("{} {}", MONTH_LONG[d.get_month() as usize], d.get_full_year()) }
 fn d_mmm_y_hm(iso: &str) -> String { format!("{}, {}", ui::d_mmm_y(iso), ui::hh_mm(iso)) }
 /// date-fns formatDistanceToNowStrict.
-fn distance_strict(iso: &str) -> String {
+pub(crate) fn distance_strict(iso: &str) -> String {
     let secs = ((js_sys::Date::now() - ui::ms(iso)) / 1000.0).max(0.0);
     let unit = |n: f64, w: &str| { let n = n.round().max(if w == "second" { 0.0 } else { 1.0 }); format!("{n} {w}{}", if n == 1.0 { "" } else { "s" }) };
     if secs < 60.0 { unit(secs, "second") } else if secs < 3600.0 { unit(secs / 60.0, "minute") } else if secs < 86400.0 { unit(secs / 3600.0, "hour") }
@@ -327,16 +329,19 @@ fn role_info(role: &str) -> (&'static str, &'static str) {
 pub fn Account() -> impl IntoView {
     let data = LocalResource::new(|| api::get::<Value>("/api/settings/account"));
     let denied = use_query_map().with_untracked(|m| m.get("denied")).as_deref() == Some("1");
+    // ?enforce=2fa, or a role that requires two-factor without it yet: the setup opens by itself, once.
+    let enforce_q = use_query_map().with_untracked(|m| m.get("enforce")).as_deref() == Some("2fa");
+    let auto = StoredValue::new(false);
     view! {
         {denied.then(|| view! { <p role="status" class="callout">"That page is managed by your workspace owner."</p> })}
         {move || data.get().map(|r| match r {
-            Ok(d) => account_page(d, data).into_any(),
+            Ok(d) => account_page(d, data, enforce_q, auto).into_any(),
             Err(e) => load_error(e),
         })}
     }
 }
 
-fn account_page(d: Value, data: LocalResource<Result<Value, api::ApiErr>>) -> impl IntoView {
+fn account_page(d: Value, data: LocalResource<Result<Value, api::ApiErr>>, enforce_q: bool, auto: StoredValue<bool>) -> impl IntoView {
     let role = s(&d, "role");
     let admin = role == "ADMIN";
     let role_word = if admin { "owner".to_string() } else { role.to_lowercase() };
@@ -356,7 +361,8 @@ fn account_page(d: Value, data: LocalResource<Result<Value, api::ApiErr>>) -> im
         {clocks_card(s(&company, "timezone"), d["clocks"].as_array().cloned().unwrap_or_default().iter().filter_map(|z| z.as_str().map(String::from)).collect(), admin)}
         {Sec::new("Sign-in & security").list().render(view! {
             {password_row(pw)}
-            {two_factor_row(b(&d, "totpEnabled"), b(&d, "mfaRequired"), d["recoveryLeft"].as_i64().unwrap_or(0), data)}
+            {two_factor_row(b(&d, "totpEnabled"), b(&d, "mfaRequired"), d["recoveryLeft"].as_i64().unwrap_or(0), data,
+                Enforce { on: enforce_q || b(&d, "mfaSetupRequired"), role_word: role_word.clone(), auto })}
             {sessions_row()}
         })}
         {Sec::new("Account").class("max-md:hidden").render(view! {
@@ -414,11 +420,16 @@ fn profile_card(d: &Value) -> AnyView {
     let photo = RwSignal::new(d["avatarData"].as_str().map(String::from));
     let pending = RwSignal::new(false);
     let file = NodeRef::<leptos::html::Input>::new();
+    let shell = use_context::<RwSignal<Option<crate::Me>>>();
     let save_photo = move |data: Option<String>| {
         pending.set(true);
         spawn_local(async move {
             let msg = if data.is_some() { "Photo updated" } else { "Photo removed" };
-            if act("/api/settings/profile", &json!({ "avatarData": data }), Some(msg)).await.is_some() { photo.set(data); }
+            if act("/api/settings/profile", &json!({ "avatarData": data }), Some(msg)).await.is_some() {
+                photo.set(data);
+                // The header avatar shows the new photo straight away.
+                if let Some(shell) = shell { if let Ok(m) = crate::api::get::<crate::Me>("/api/me").await { shell.set(Some(m)); } }
+            }
             pending.set(false);
         });
     };
@@ -591,8 +602,13 @@ fn clocks_card(company_zone: String, clocks: Vec<String>, admin: bool) -> AnyVie
 
 /// SecurityRow: icon + title + caption on the left, tags and the action on the right; `children` expands below.
 fn security_row(icon_html: String, title: &'static str, caption: impl IntoView + 'static, tags: Option<AnyView>, action: impl IntoView + 'static, children: impl IntoView + 'static) -> AnyView {
+    security_row_hl(false, icon_html, title, caption, tags, action, children)
+}
+/// SecurityRow with `highlight` (the two-factor row while its setup is required).
+fn security_row_hl(highlight: bool, icon_html: String, title: &'static str, caption: impl IntoView + 'static, tags: Option<AnyView>, action: impl IntoView + 'static, children: impl IntoView + 'static) -> AnyView {
+    let class = if highlight { "border-t border-line first:border-t-0 scroll-mt-24 bg-warning/5 -mx-5 px-5 max-md:-mx-4 max-md:px-4 rounded-lg" } else { "border-t border-line first:border-t-0 scroll-mt-24" };
     view! {
-        <div class="border-t border-line first:border-t-0 scroll-mt-24">
+        <div class=class id=highlight.then_some("security")>
             <div class="flex items-center gap-4 min-h-[64px] py-2 max-md:flex-col max-md:items-stretch max-md:gap-3 max-md:py-3">
                 <div class="flex-1 min-w-0 flex items-center gap-3">
                     <span class="shrink-0 text-subtle grid place-items-center [&>svg]:size-4"><Svg html=icon_html /></span>
@@ -612,7 +628,9 @@ const KEY_ROUND: &str = r#"<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 
 const MONITOR_SMARTPHONE: &str = r#"<path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/>"#;
 const SMARTPHONE: &str = r#"<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>"#;
 
-fn password_row(caption: String) -> AnyView {
+fn password_row(caption: String) -> AnyView { password_row_at(caption, "/api/settings/password") }
+/// The password row, posting to `path` (Settings, or a client's own /account).
+pub(crate) fn password_row_at(caption: String, path: &'static str) -> AnyView {
     let open = RwSignal::new(false);
     let (cur, next, conf) = (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()));
     let error = RwSignal::new(None::<String>);
@@ -624,7 +642,7 @@ fn password_row(caption: String) -> AnyView {
         pending.set(true);
         let body = json!({ "current": cur.get_untracked(), "next": next.get_untracked() });
         spawn_local(async move {
-            match api::post::<Value, _>("/api/settings/password", &body).await {
+            match api::post::<Value, _>(path, &body).await {
                 Ok(v) => {
                     open.set(false);
                     cur.set(String::new()); next.set(String::new()); conf.set(String::new());
@@ -662,7 +680,10 @@ fn password_row(caption: String) -> AnyView {
 /// TwoFactorPanel.tsx: set up (QR code and key, then a code), the recovery codes (shown once, closes only once saved),
 /// and for people with two-factor on: Turn off (not for roles that require it) and New recovery codes, both after
 /// their password and a code.
-fn two_factor_row(enabled: bool, required: bool, left: i64, data: LocalResource<Result<Value, api::ApiErr>>) -> AnyView {
+/// Forced setup (requireUser → /settings?enforce=2fa): highlighted row, the warning, and the setup opening by itself once.
+struct Enforce { on: bool, role_word: String, auto: StoredValue<bool> }
+
+fn two_factor_row(enabled: bool, required: bool, left: i64, data: LocalResource<Result<Value, api::ApiErr>>, enforce: Enforce) -> AnyView {
     let setup = RwSignal::new(None::<(String, String)>); // (QR svg, key)
     let code = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
@@ -670,7 +691,7 @@ fn two_factor_row(enabled: bool, required: bool, left: i64, data: LocalResource<
     let codes = RwSignal::new(None::<Vec<String>>);
     let step_up = RwSignal::new(None::<&'static str>); // "disable" | "regen"
     let codes_were_new = RwSignal::new(false);
-    let begin = move |_| {
+    let start_setup = move || {
         pending.set(true);
         error.set(None);
         spawn_local(async move {
@@ -681,6 +702,11 @@ fn two_factor_row(enabled: bool, required: bool, left: i64, data: LocalResource<
             pending.set(false);
         });
     };
+    let begin = move |_| start_setup();
+    let enforcing = enforce.on && !enabled;
+    if enforcing && !enforce.auto.get_value() { enforce.auto.set_value(true); start_setup(); }
+    let warning = enforcing.then(|| format!("Your role ({}) requires two-factor authentication. Set it up to continue using the workspace.",
+        if required { enforce.role_word.clone() } else { "this account".into() }));
     let confirm = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         pending.set(true);
@@ -718,6 +744,7 @@ fn two_factor_row(enabled: bool, required: bool, left: i64, data: LocalResource<
         } else { ().into_any() }
     };
     let body = move || view! {
+        {warning.clone().map(|w| view! { <p class="text-xs leading-[1.5] font-medium text-warning pb-3">{w}</p> })}
         {move || (error.get().is_some() && setup.with(|s| s.is_none())).then(|| view! { <p role="alert" class="text-sm text-delayed pb-4">{error.get()}</p> })}
         {move || setup.get().map(|(qr, key)| view! {
             <div class="pb-4 flex flex-col gap-3">
@@ -746,12 +773,13 @@ fn two_factor_row(enabled: bool, required: bool, left: i64, data: LocalResource<
         })}
     };
     view! {
-        {security_row(lucide(ui::lucide::SHIELD_CHECK, ""), "Two-factor authentication", caption, Some(tags), action, body)}
+        {security_row_hl(enforcing, lucide(ui::lucide::SHIELD_CHECK, ""), "Two-factor authentication", caption, Some(tags), action, body)}
         {move || codes.get().map(|list| view! {
             <RecoveryCodes codes=list on_done=Callback::new(move |_| {
                 codes.set(None);
                 tt().success(if codes_were_new.get_untracked() { "Two-factor authentication is on" } else { "New recovery codes saved" });
                 data.refetch();
+                refresh_nav();
             }) />
         })}
         {move || step_up.get().map(|kind| {
@@ -850,12 +878,14 @@ fn StepUp(title: &'static str, confirm_label: &'static str, danger: bool, path: 
     }
 }
 
-fn sessions_row() -> AnyView {
+fn sessions_row() -> AnyView { sessions_row_at("/api/settings/sign-out-everywhere") }
+/// "Sign out everywhere", posting to `path` (Settings, or a client's own /account).
+pub(crate) fn sessions_row_at(path: &'static str) -> AnyView {
     let ask = RwSignal::new(false);
     let go = Callback::new(move |_| {
         ask.set(false);
         spawn_local(async move {
-            if api::post::<Value, _>("/api/settings/sign-out-everywhere", &json!({})).await.is_ok() { let _ = window().location().set_href("/login"); }
+            if api::post::<Value, _>(path, &json!({})).await.is_ok() { let _ = window().location().set_href("/login"); }
         });
     });
     view! {

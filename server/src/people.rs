@@ -2,9 +2,9 @@
 //! and InvitePanel.tsx). The actions are setRole / setActive / createInvites / resendInvite / revokeInvite
 //! (src/lib/actions/auth.ts), setTitle / setManager (src/lib/actions/team.ts) and adminResetMfa (src/lib/actions/mfa.ts).
 //!
-//! Email isn't in the Rust build yet, so invitations can't be emailed. With DEV_INVITE_LINKS=1 (local demos only) the
-//! invite is created and its link shown to the owner, like the Next app's development mode without SMTP; otherwise
-//! sending is refused and nothing is created.
+//! Invitations are emailed (team-invites.ts, always Omnexiar-branded). With DEV_INVITE_LINKS=1 and no SMTP (local
+//! demos only) the email goes to the server log and the link is also shown to the owner, like the Next app's
+//! development mode; the link is never shown when email works.
 use crate::shared::{audit, local_midnight, week_start};
 use crate::team::scope_user_ids;
 use crate::{auth::Me, util, ApiError, ApiResult, Shared};
@@ -91,6 +91,7 @@ pub async fn people(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
     // Pay rate in force today and bank summaries: owners and Finance only.
     let mut rates: HashMap<String, String> = HashMap::new();
     let mut banks: HashMap<String, String> = HashMap::new();
+    let (mut wise_ready, mut home, mut bank_cur) = (false, String::from("GBP"), HashMap::<String, String>::new());
     if can_pay {
         let rows: Vec<(String, i32, String, NaiveDateTime)> = sqlx::query_as(
             r#"select "userId", "rateCents", currency, "effectiveFrom" from "HourlyRate" where "userId" = any($1) and "effectiveFrom" <= $2
@@ -104,6 +105,11 @@ pub async fn people(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
         }
         for (u, s) in sqlx::query_as::<_, (String, String)>(r#"select "userId", "bankSummary" from "PayeeAccount" where "userId" = any($1)"#)
             .bind(&ids).fetch_all(&state.db).await? { banks.insert(u, s); }
+        // === wise === the bank details button (Wise connected) and the account's currency.
+        wise_ready = crate::wise_api::ready(&state.db).await;
+        home = crate::finance::home_currency(&state.db).await?;
+        for (u, c) in sqlx::query_as::<_, (String, String)>(r#"select "userId", "bankCurrency" from "PayeeAccount" where "userId" = any($1)"#)
+            .bind(&ids).fetch_all(&state.db).await? { bank_cur.insert(u, c); }
     }
 
     let rank = |r: &str| ROLES.iter().position(|x| *x == r).unwrap_or(9);
@@ -123,7 +129,7 @@ pub async fn people(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
             "online": running.contains(id),
             "subcontractor": is_subk,
             "payRate": if can_pay { rates.get(id).cloned() } else { None },
-            "payee": if can_pay && !is_subk { Some(json!({ "summary": banks.get(id) })) } else { None },
+            "payee": if can_pay && !is_subk { Some(json!({ "summary": banks.get(id), "wise": wise_ready, "currency": bank_cur.get(id).unwrap_or(&home) })) } else { None },
         })
     }).collect();
     let managers: Vec<Value> = users.iter().filter(|u| u.6 && (u.4 == "MANAGER" || u.4 == "ADMIN")).map(|u| json!({ "id": u.0, "name": u.1 })).collect();
@@ -138,7 +144,7 @@ pub async fn people(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
     Ok(Json(json!({
         "me": me.id, "canManage": admin, "canPay": can_pay, "clientsTab": clients_tab, "subkTab": can_pay,
         "people": people, "managers": managers, "invites": invites,
-        "devLinks": dev_links(),
+        "devLinks": show_links(&state.db).await,
     })))
 }
 
@@ -251,13 +257,14 @@ pub async fn reset_mfa(State(state): State<Shared>, me: Me, Path(id): Path<Strin
     let Some((name,)) = row else { return Err(ApiError::not_found("User not found")) };
     sqlx::query(r#"delete from "RecoveryCode" where "userId" = $1"#).bind(&id).execute(&state.db).await?;
     audit(&state.db, "MFA_RESET", "SECURITY", Some((&me.id, &me.name)), Some((&id, &name)), None).await;
+    if let Some(to) = crate::mail_alerts::email_of(&state.db, &id).await { crate::mail_alerts::mfa_reset(&state.db, to, &me.name); }
     Ok(Json(json!({ "ok": true })))
 }
 
 // ───────────── Invitations ─────────────
 
-fn dev_links() -> bool { std::env::var("DEV_INVITE_LINKS").map(|v| v == "1").unwrap_or(false) }
-const NO_MAIL: &str = "Sending invitations needs email, which isn't in the Rust build yet.";
+/// Show invite links on screen: local demos without SMTP only.
+async fn show_links(db: &sqlx::PgPool) -> bool { crate::mail::dev() && !crate::mail::ready(db).await }
 
 fn valid_email(e: &str) -> bool {
     let Some((local, domain)) = e.split_once('@') else { return false };
@@ -265,8 +272,10 @@ fn valid_email(e: &str) -> bool {
         && domain.split('.').count() >= 2 && domain.split('.').all(|p| !p.is_empty())
 }
 
-/// issueTeamInvite: supersedes older open invites for the address; single-use, 7 days; returns the link.
-async fn issue(state: &Shared, me: &Me, email: &str, role: &str) -> Result<String, ApiError> {
+/// issueTeamInvite: supersedes older open invites for the address; single-use, 7 days; emails it; returns the link.
+pub(crate) async fn issue(state: &Shared, me: &Me, email: &str, role: &str) -> Result<String, ApiError> { issue_as(state, me, email, role, false).await }
+
+pub(crate) async fn issue_as(state: &Shared, me: &Me, email: &str, role: &str, as_subcontractor: bool) -> Result<String, ApiError> {
     use base64::Engine;
     use rand::RngCore;
     use sha2::{Digest, Sha256};
@@ -276,12 +285,27 @@ async fn issue(state: &Shared, me: &Me, email: &str, role: &str) -> Result<Strin
     let hash = Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
     let now = util::now();
     sqlx::query(r#"update "Invite" set "expiresAt" = $2 where email = $1 and "usedAt" is null"#).bind(email).bind(now).execute(&state.db).await?;
+    let invite_id = util::new_id();
     sqlx::query(r#"insert into "Invite" (id, email, role, "tokenHash", "invitedById", "expiresAt", "createdAt") values ($1, $2, $3, $4, $5, $6, $7)"#)
-        .bind(util::new_id()).bind(email).bind(role).bind(&hash).bind(&me.id).bind(now + Duration::days(7)).bind(now)
+        .bind(&invite_id).bind(email).bind(role).bind(&hash).bind(&me.id).bind(now + Duration::days(7)).bind(now)
         .execute(&state.db).await?;
-    audit(&state.db, "INVITE_SENT", "PEOPLE", Some((&me.id, &me.name)), Some(("", email)), Some(&format!("as {}", role_lower(role)))).await;
-    let base = std::env::var("APP_URL").unwrap_or_else(|_| "http://localhost:3000".into());
-    Ok(format!("{base}/register?invite={token}"))
+    let link = format!("{}/register?invite={token}", util::app_url());
+    // Team invites are always Omnexiar-branded (never a client's trading name).
+    let text = if as_subcontractor {
+        format!("{} invited you to work with the team on Omnexiar as a contractor: you’ll use boards, chat and time tracking like a member, and send your invoices in the app.", me.name)
+    } else {
+        format!("{} invited you to join the Omnexiar workspace as {}.", me.name, role.to_lowercase())
+    };
+    let body = crate::mail::Email::new("Join your team on Omnexiar").kicker("Team invite").p(text).button("Create your account", link.clone()).after("The link works once and is valid for 7 days.");
+    if let Err(e) = crate::mail::send(&state.db, email, &format!("{} invited you to Omnexiar", me.name), body, crate::mail::Opts::brand(crate::mail::omnexiar())).await {
+        // No email went out: drop the invite so the list does not show a pending invitation nobody received.
+        eprintln!("[invite] email failed: {e}");
+        sqlx::query(r#"delete from "Invite" where id = $1"#).bind(&invite_id).execute(&state.db).await.ok();
+        return Err(ApiError::bad(format!("Couldn't email {email}. Try again.")));
+    }
+    let detail = if as_subcontractor { "as contractor (member)".to_string() } else { format!("as {}", role_lower(role)) };
+    audit(&state.db, "INVITE_SENT", "PEOPLE", Some((&me.id, &me.name)), Some(("", email)), Some(&detail)).await;
+    Ok(link)
 }
 
 #[derive(Deserialize)]
@@ -314,9 +338,9 @@ pub async fn create_invites(State(state): State<Shared>, me: Me, Json(b): Json<I
     if fresh.is_empty() {
         return Err(ApiError::bad(if rows.len() == 1 { "That person already has an account." } else { "Everyone listed already has an account." }));
     }
-    if !dev_links() { return Err(ApiError::bad(NO_MAIL)); }
     let mut links = vec![];
     for (email, role) in &fresh { links.push(issue(&state, &me, email, role).await?); }
+    let links: Vec<String> = if show_links(&state.db).await { links } else { vec![] };
     let skipped = rows.len() - fresh.len();
     let head = if fresh.len() == 1 { format!("Invitation sent to {}", fresh[0].0) } else { format!("{} invitations sent", fresh.len()) };
     let tail = if skipped > 0 { format!(" · {skipped} already {} an account", if skipped == 1 { "has" } else { "have" }) } else { String::new() };
@@ -330,9 +354,9 @@ pub async fn resend_invite(State(state): State<Shared>, me: Me, Path(id): Path<S
     let Some((email, role, None)) = inv.filter(|i| i.1 != "CLIENT") else { return Err(ApiError::bad("Invitation not found")) };
     let (n,): (i64,) = sqlx::query_as(r#"select count(*) from "User" where lower(email) = lower($1)"#).bind(&email).fetch_one(&state.db).await?;
     if n > 0 { return Err(ApiError::bad("That person already has an account.")); }
-    if !dev_links() { return Err(ApiError::bad(NO_MAIL)); }
     let link = issue(&state, &me, &email, &role).await?;
-    Ok(Json(json!({ "ok": true, "links": [link] })))
+    let links: Vec<String> = if show_links(&state.db).await { vec![link] } else { vec![] };
+    Ok(Json(json!({ "ok": true, "links": links })))
 }
 
 pub async fn revoke_invite(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {

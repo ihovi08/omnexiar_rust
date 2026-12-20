@@ -1,9 +1,9 @@
 //! The public signing page (src/app/sign/[token]/page.tsx) and the signer's actions (lib/actions/contracts.ts:
 //! recordView, requestOtp, verifyOtp, previewSignature, signDocument, declineDocument; api/sign/[token]/preview).
 //! Everything here is reached with the signer's personal link (token), not a workspace session.
-//! Email isn't in the Rust build: the one-time code is shown on the page when the server runs with
-//! DEV_INVITE_LINKS=1 (local demos only) and refused otherwise; a signer who is a signed-in workspace user with a
-//! verified email is identified by their session instead, as in the current app.
+//! The one-time code is emailed (mail_contracts.rs); in local demos without SMTP (DEV_INVITE_LINKS=1) it is also shown
+//! on the page. A signer who is a signed-in workspace user with a verified email is identified by their session
+//! instead, as in the current app.
 use super::pdf::{brand_struct, pdf_response, render, PreviewOf, SealInfo};
 use super::*;
 use crate::signature_clean::{clean_signature, Rgba};
@@ -155,7 +155,6 @@ fn otp_digest(secret: &[u8], code: &str, signer_id: &str) -> String {
     m.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn dev_codes() -> bool { std::env::var("DEV_INVITE_LINKS").map(|v| v == "1").unwrap_or(false) }
 
 pub async fn request_otp(State(state): State<Shared>, headers: HeaderMap, Path(token): Path<String>) -> ApiResult<Value> {
     let db = &state.db;
@@ -167,15 +166,22 @@ pub async fn request_otp(State(state): State<Shared>, headers: HeaderMap, Path(t
     if s.otp_expires_at.is_some_and(|t| (t - now).num_seconds() > OTP_TTL_SEC - 30) { return Err(ApiError::bad("Please wait 30 seconds before requesting another code.")); }
     let window_fresh = s.otp_window_at.is_some_and(|t| (now - t).num_seconds() < 3600);
     if window_fresh && s.otp_sends >= OTP_MAX_SENDS_PER_HOUR { return Err(ApiError::bad("Too many codes requested. Try again in an hour or contact the sender.")); }
-    if !dev_codes() { return Err(ApiError::bad("Email isn’t set up on this server yet, so we can’t send you a code. Contact the sender.")); }
     use rand::Rng;
     let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
     sqlx::query(r#"update "Signer" set "otpHash" = $2, "otpExpiresAt" = $3, "otpAttempts" = 0,
         "otpSends" = case when $4 then "otpSends" + 1 else 1 end, "otpWindowAt" = case when $4 then "otpWindowAt" else $5 end where id = $1"#)
         .bind(&s.id).bind(otp_digest(&state.secret, &code, &s.id)).bind(now + Duration::seconds(OTP_TTL_SEC)).bind(window_fresh).bind(now)
         .execute(db).await?;
-    append_event(db, &c.id, "OTP_SENT", &actor_of(&s), Some(&format!("one-time code for {} shown on screen (no email in this build)", s.email)), &m).await?;
-    Ok(Json(json!({ "ok": true, "devCode": code })))
+    if let Err(e) = crate::mail_contracts::signing_code(db, &c.id, &s.email, &c.title, &code).await {
+        // No email went out: free the 30-second wait so they can try again straight away.
+        sqlx::query(r#"update "Signer" set "otpHash" = null, "otpExpiresAt" = null where id = $1"#).bind(&s.id).execute(db).await.ok();
+        eprintln!("[sign] code email failed: {e}");
+        return Err(ApiError::bad("We couldn’t send the code. Try again in a minute."));
+    }
+    append_event(db, &c.id, "OTP_SENT", &actor_of(&s), Some(&format!("one-time code emailed to {}", s.email)), &m).await?;
+    // Local demos without SMTP: show the code so the flow can be tested.
+    let dev_code = if crate::mail::dev() && !crate::mail::ready(db).await { Some(code) } else { None };
+    Ok(Json(json!({ "ok": true, "devCode": dev_code })))
 }
 
 #[derive(Deserialize)]
@@ -393,7 +399,8 @@ pub async fn decline(State(state): State<Shared>, headers: HeaderMap, Path(token
     if done.rows_affected() != 1 { return Err(ApiError::bad("This contract can no longer be declined.")); }
     sqlx::query(r#"update "Contract" set status = 'DECLINED' where id = $1"#).bind(&c.id).execute(db).await?;
     append_event(db, &c.id, "DECLINED", &actor_of(&s), Some(&r), &meta(&headers)).await?;
-    notify(db, &[Some(c.created_by_id.clone())], Notify { kind: "DECLINED", title: format!("{} declined “{}”", s.name, c.title), body: Some(r), href: format!("/contracts/{}", c.id), actor_name: Some(s.name.clone()) }, None).await?;
+    notify(db, &[Some(c.created_by_id.clone())], Notify { kind: "DECLINED", title: format!("{} declined “{}”", s.name, c.title), body: Some(r.clone()), href: format!("/contracts/{}", c.id), actor_name: Some(s.name.clone()) }, None).await?;
+    crate::mail_contracts::declined(db, &c.id, &c.created_by_id, &s.name, &c.title, &r).await;
     Ok(Json(json!({ "ok": true })))
 }
 

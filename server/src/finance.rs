@@ -2,8 +2,8 @@
 //! InvoicesTab.tsx, FinanceClient.tsx), the invoice editor (finance/invoices/[id]/page.tsx, InvoiceEditor.tsx) and the
 //! read model behind them (lib/finance.ts, finance-rates.ts, rate-billing.ts). Actions are in finance_actions.rs, the
 //! PDFs and the Xero export in finance_pdf.rs, the shared maths in finance_math.rs.
-//! Rules: only owners (ADMIN) and Finance see money; everyone else gets a 404. Email isn't in the Rust build: invoices
-//! are downloaded and marked as sent, and reminders aren't emailed.
+//! Rules: only owners (ADMIN) and Finance see money; everyone else gets a 404. Emailing invoices and reminders is in
+//! email_invoices.rs; automatic drafts from billing rates in email_auto_invoices.rs.
 use crate::auth::Me;
 use crate::contracts::brand_by_id;
 use crate::finance_math::{self as fm, money, Invoicing, RateMilestone, RateView, Wise};
@@ -454,6 +454,7 @@ async fn panel(state: &Shared, inv: &Full) -> Result<Value, ApiError> {
     let source = if inv.from_hours() { "from approved billable hours".to_string() } else if let Some(l) = &inv.inv.period_label { l.to_lowercase() } else { format!("issued {}", fm::d_mmm_y(ld(inv.inv.issue_date))) };
     let subtitle = [Some(brand_line), rate_text.clone(), Some(source)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let wise_links = wise.links();
+    let wise_connected = crate::wise_api::status(db, false).await["state"] == "connected"; // === wise ===
     let d = inv.display.as_str();
     let (cls, label) = fm::status_tag(d);
     let pt = period_text(&inv.inv);
@@ -489,7 +490,7 @@ async fn panel(state: &Shared, inv: &Full) -> Result<Value, ApiError> {
             let checks = fm::before_send_checks(fm::CheckIn {
                 client_name: &inv.client.name, required, values: &values, vat_number: inv.client.vat_number.as_deref(), vat_valid: inv.client.vat_valid,
                 rate: rate_text.as_deref(), rates_match: hourly.is_none() || inv.lines.iter().all(|l| l.unit != "h" || Some(l.unit_cents as i64) == hourly),
-                wise_links, wise_connected: false,
+                wise_links, wise_connected,
             });
             let ready = checks.iter().filter(|c| c.ok).count();
             let missing: Vec<&fm::SendCheck> = checks.iter().filter(|c| !c.ok).collect();
@@ -644,6 +645,7 @@ pub async fn editor(State(state): State<Shared>, me: Me, Path(id): Path<String>)
         "vatRates": vat_rates, "fields": fields,
         "payment": { "payInto": format!("{} · {pay_into}", wise.account_name), "bank": bank, "lateFee": settings.late_fee, "accountName": wise.account_name },
         "brand": { "id": brand.id, "name": brand.name, "kind": brand.kind, "sender": brand.from_address },
-        "wiseConnected": false, "wiseLinks": wise.links(),
+        "wiseConnected": crate::wise_api::status(db, false).await["state"] == "connected", "wiseLinks": wise.links(), // === wise ===
+        "wiseMatching": crate::wise_matching::matching_ready(db).await,
     })))
 }

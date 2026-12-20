@@ -36,7 +36,7 @@ fn throttle(key: String, max: usize, window: i64) -> Result<(), ApiError> {
 }
 
 /// startMfaSetup(): a new secret kept as pending until a code confirms it.
-pub async fn start(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
+pub async fn start(State(state): State<Shared>, crate::auth::MeSetup(me, _): crate::auth::MeSetup) -> ApiResult<Value> {
     throttle(format!("mfa-setup:{}", me.id), 10, 3600)?;
     let keys = keys()?;
     let (email, enabled): (String, Option<NaiveDateTime>) = sqlx::query_as(r#"select email, "totpEnabledAt" from "User" where id = $1"#).bind(&me.id).fetch_one(&state.db).await?;
@@ -65,7 +65,7 @@ async fn store_codes(keys: &mfa::Keys, uid: &str, tx: &mut sqlx::Transaction<'_,
 
 /// confirmMfaSetup(): the first code from the app turns two-factor on and returns the recovery codes (shown once).
 /// This device stays signed in: its session is renewed as one that passed the code step.
-pub async fn confirm(State(state): State<Shared>, me: Me, jar: CookieJar, Json(b): Json<CodeIn>) -> Result<Response, ApiError> {
+pub async fn confirm(State(state): State<Shared>, crate::auth::MeSetup(me, _): crate::auth::MeSetup, jar: CookieJar, Json(b): Json<CodeIn>) -> Result<Response, ApiError> {
     throttle(format!("mfa-confirm:{}", me.id), 10, 900)?;
     let keys = keys()?;
     let (enabled, pending): (Option<NaiveDateTime>, Option<String>) = sqlx::query_as(r#"select "totpEnabledAt", "totpPendingEnc" from "User" where id = $1"#)
@@ -82,6 +82,7 @@ pub async fn confirm(State(state): State<Shared>, me: Me, jar: CookieJar, Json(b
         .bind(&me.id).bind(crate::util::now()).bind(step as i32).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     audit(&state.db, "MFA_ENABLED", &me, Some((&me.id, &me.name)), None).await;
+    if let Some(to) = crate::mail_alerts::email_of(&state.db, &me.id).await { crate::mail_alerts::mfa_on(&state.db, to); }
     let jar = crate::auth::issue_two_factor_session(&state, jar, &me.id, version);
     Ok((jar, Json(json!({ "recoveryCodes": codes }))).into_response())
 }
@@ -123,6 +124,7 @@ pub async fn disable(State(state): State<Shared>, me: Me, jar: CookieJar, Json(b
     ).bind(&me.id).fetch_one(&state.db).await?;
     sqlx::query(r#"delete from "RecoveryCode" where "userId" = $1"#).bind(&me.id).execute(&state.db).await?;
     audit(&state.db, "MFA_DISABLED", &me, Some((&me.id, &me.name)), None).await;
+    if let Some(to) = crate::mail_alerts::email_of(&state.db, &me.id).await { crate::mail_alerts::mfa_off(&state.db, to); }
     let jar = crate::auth::issue_session(&state, jar, &me.id, version);
     Ok((jar, Json(json!({ "ok": "Two-factor authentication is off. Other devices were signed out." }))).into_response())
 }

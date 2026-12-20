@@ -276,6 +276,13 @@ pub fn Confirm(
     on_confirm: Callback<()>,
     on_cancel: Callback<()>,
 ) -> impl IntoView {
+    // Phones: the same confirm as a bottom sheet (Figma Sheet/Confirm).
+    if crate::mobile_shell::is_phone() {
+        return view! {
+            <crate::mobile_shell::ConfirmSheet title=title body=body confirm_label=confirm_label cancel_label=cancel_label.unwrap_or("Cancel") danger=danger
+                on_confirm=Callback::new(move |_| on_confirm.run(())) on_cancel=on_cancel />
+        }.into_any();
+    }
     let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { on_cancel.run(()) });
     on_cleanup(move || esc.remove());
     view! {
@@ -297,7 +304,7 @@ pub fn Confirm(
                 </form>
             </div>
         </div>
-    }
+    }.into_any()
 }
 
 /// The prompt dialog from feedback.tsx: the confirm dialog with one text field. `on_confirm` gets the trimmed value.
@@ -314,6 +321,13 @@ pub fn Prompt(
     on_confirm: Callback<String>,
     on_cancel: Callback<()>,
 ) -> impl IntoView {
+    if crate::mobile_shell::is_phone() {
+        let label = if placeholder.is_empty() { title.clone() } else { placeholder.clone() };
+        return view! {
+            <crate::mobile_shell::ConfirmSheet title=title body=body confirm_label=confirm_label danger=danger
+                field=(label, value, required) on_confirm=on_confirm on_cancel=on_cancel />
+        }.into_any();
+    }
     let v = RwSignal::new(value);
     let invalid = move || required && v.with(|s| s.trim().is_empty());
     let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { on_cancel.run(()) });
@@ -339,5 +353,5 @@ pub fn Prompt(
                 </form>
             </div>
         </div>
-    }
+    }.into_any()
 }

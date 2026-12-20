@@ -22,7 +22,7 @@ pub struct Att { pub id: String, pub name: String, pub mime: String, pub kind: S
 pub struct Reaction { pub emoji: String, pub user_id: String }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct Author { pub id: String, pub name: String, pub avatar_color: String }
+pub struct Author { pub id: String, pub name: String, pub avatar_color: String, #[serde(default)] pub photo: Option<String> }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Msg {
@@ -61,6 +61,8 @@ pub struct NavItem {
     pub is_private: bool,
     pub other_user_id: Option<String>,
     pub avatar_color: Option<String>,
+    #[serde(default)]
+    pub photo: Option<String>,
     pub unread: i64,
     #[serde(default)]
     pub external: bool,
@@ -79,6 +81,8 @@ pub struct UserLite {
     pub name: String,
     pub avatar_color: String,
     #[serde(default)]
+    pub photo: Option<String>,
+    #[serde(default)]
     pub is_client: bool,
     #[serde(default)]
     pub can_dm: bool,
@@ -95,11 +99,13 @@ pub struct ChannelInfo {
     pub is_direct: bool,
     pub is_private: bool,
     pub other_user_id: Option<String>,
+    #[serde(default)]
+    pub photo: Option<String>,
     pub shared: Option<SharedInfo>,
 }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct Member { pub id: String, pub name: String, pub avatar_color: String }
+pub struct Member { pub id: String, pub name: String, pub avatar_color: String, #[serde(default)] pub photo: Option<String> }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 pub struct MeLite { pub id: String, pub name: String }
 #[derive(Clone, Deserialize, Debug)]
@@ -121,7 +127,7 @@ pub struct Page {
 }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct Typing { pub user_id: String, pub name: String }
+pub struct Typing { pub user_id: String, pub name: String, #[serde(default)] pub photo: Option<String> }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 pub struct Thread { pub parent: Msg, pub replies: Vec<Msg> }
 #[derive(Clone, Deserialize, Debug)]
@@ -246,12 +252,17 @@ pub fn draft_set(key: &str, v: &str) {
 
 /// Avatar.tsx: the grey disc with initials, and the presence dot when `online` is given.
 #[component]
-pub fn Av(#[prop(into)] name: String, size: u32, #[prop(optional, into)] online: Option<Signal<Option<bool>>>) -> impl IntoView {
+pub fn Av(#[prop(into)] name: String, size: u32, #[prop(optional, into)] online: Option<Signal<Option<bool>>>, #[prop(optional_no_strip)] photo: Option<String>) -> impl IntoView {
     let cls = if size <= 24 { "font-normal leading-[1.5]" } else if size <= 32 { "font-medium leading-[1.3]" } else { "font-semibold leading-[1.5]" };
     let font = if size <= 32 { 12 } else if size <= 40 { 14 } else { (size as f64 * 0.38).round() as u32 };
     view! {
         <span class="relative inline-flex shrink-0" title=name.clone()>
             <span class=format!("inline-flex items-center justify-center rounded-full text-ink select-none {cls}") style=format!("width:{size}px;height:{size}px;background:#CCCCCC;font-size:{font}px")>{crate::initials(&name)}</span>
+            {photo.map(|src| { let failed = RwSignal::new(false); view! {
+                <Show when=move || !failed.get()>
+                    <img src=src.clone() alt="" loading="lazy" decoding="async" class="absolute inset-0 rounded-full object-cover" style=format!("width:{size}px;height:{size}px") on:error=move |_| failed.set(true) />
+                </Show>
+            } })}
             {move || online.and_then(|o| o.get()).map(|on| view! {
                 <span class=if on { "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-surface bg-delivered" } else { "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-surface bg-line-strong" }></span>
             })}
@@ -721,7 +732,7 @@ pub fn RefPicker(channel_id: String, task: bool, external: Option<String>, pick:
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct MemberRow { id: String, name: String, role: String, org: Option<String> }
+struct MemberRow { id: String, name: String, role: String, org: Option<String>, #[serde(default)] photo: Option<String> }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MembersData { members: Vec<MemberRow>, candidates: Vec<MemberRow>, has_client: bool }
@@ -772,7 +783,7 @@ pub fn ChannelMembers(channel_id: String, channel_name: String, close: Callback<
         let id = m.id.clone();
         view! {
             <li class="flex items-center gap-3 min-h-11">
-                <Av name=m.name.clone() size=24 />
+                <Av name=m.name.clone() size=24 photo=m.photo.clone() />
                 <span class="text-sm truncate">{m.name.clone()}</span>
                 <span class=format!("{cls} shrink-0")>{label}</span>
                 <span class="flex-1"></span>
@@ -807,7 +818,7 @@ pub fn ChannelMembers(channel_id: String, channel_name: String, close: Callback<
                                     <ul class="max-md:static max-md:mt-2 absolute z-10 left-0 right-0 top-full mt-1 rounded-xl bg-surface-2 border border-hover-strong shadow-xl p-1">
                                         {matches.into_iter().map(|c| { let (label, cls) = role_tag(&c.role); let id = c.id.clone(); view! {
                                             <li><button class="w-full flex items-center gap-2 rounded-lg px-2 h-11 text-sm hover:bg-hover text-left" disabled=move || pending.get() on:click=move |_| add(id.clone())>
-                                                <Av name=c.name.clone() size=24 />
+                                                <Av name=c.name.clone() size=24 photo=c.photo.clone() />
                                                 <span class="flex-1 truncate">{c.name.clone()}{c.org.clone().map(|o| view! { <span class="text-muted">{format!(" · {o}")}</span> })}</span>
                                                 <span class=cls>{label}</span>
                                             </button></li>
@@ -895,7 +906,7 @@ pub fn SearchDialog(close: Callback<()>, chats: Option<Vec<NavItem>>, scope: Opt
                             {(!chat_hits.is_empty()).then(|| view! { <li class="px-4 pt-3 pb-1 text-xs font-medium leading-[1.3] text-faint">"Chats"</li> })}
                             {chat_hits.into_iter().map(|c| view! {
                                 <li><A href=format!("/chat/{}", c.id) on:click=move |_| close.run(()) attr:class="flex items-center gap-2.5 px-4 py-2 hover:bg-surface-2">
-                                    {if c.is_direct { view! { <Av name=c.name.clone() size=24 /> }.into_any() } else { channel_avatar(c.is_private, 24).into_any() }}
+                                    {if c.is_direct { view! { <Av name=c.name.clone() size=24 photo=c.photo.clone() /> }.into_any() } else { channel_avatar(c.is_private, 24).into_any() }}
                                     <span class="text-sm truncate">{c.name.clone()}</span>
                                 </A></li>
                             }).collect_view()}

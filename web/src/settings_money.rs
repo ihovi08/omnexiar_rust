@@ -772,7 +772,6 @@ const PREFS: [(&str, &str, &str); 5] = [
     ("notify", "Notify on payment", "Owners and Finance get a notification"),
     ("convert", "Convert foreign payments", "Leave in the received currency (no auto-conversion)"),
 ];
-const NOT_CONNECTED: &str = "Wise isn’t connected in this version.";
 
 #[component]
 pub fn Wise() -> impl IntoView {
@@ -810,28 +809,11 @@ fn wise_page(d: Value) -> AnyView {
         });
     });
     let discard = Callback::new(move |_| st.set(base.get_untracked()));
-    let status = d["status"].clone();
-    let state = s(&status, "state");
-    let connected = state == "connected";
-    let (tag_cls, tag_text) = if connected { ("tag-done font-medium", "Connected") } else if state == "error" { ("tag-delayed font-medium", "Connection failed") } else { ("tag-warning font-medium", "Not connected") };
-    let status_text = match state.as_str() {
-        "connected" => format!("Read-only access to {}: balances are read live. Invoices print the bank details below, and Finance marks payments as received.", s(&status, "profileName")),
-        "error" => format!("{} Until then invoices print the bank details below, and Finance marks payments as received by hand.", s(&status, "reason")),
-        _ => "Connecting needs a Wise Business API token, added in Settings → Integrations & API keys. Until then invoices print the bank details below, and Finance marks payments as received by hand.".into(),
-    };
-    let not_connected = move |_| crate::settings::tt().error(NOT_CONNECTED);
+    // === wise === live status, balances, matching, payments to check and the transfer webhook (refetched after actions).
+    let live = RwSignal::new(d.clone());
+    let reload = Callback::new(move |_| spawn_local(async move { if let Ok(v) = api::get::<Value>("/api/settings/wise").await { live.try_set(v); } }));
+    let connected = s(&d["status"], "state") == "connected";
     let payments = arr(&d, "payments");
-    let m = d["matching"].clone();
-    let token = b(&m, "token");
-    let auto = b(&m, "autoMatch");
-    let webhook = m["webhookUrl"].as_str().map(String::from);
-    let matched30 = m["matched30"].as_i64().unwrap_or(0);
-    let match_rows = [
-        ("Wise API token", if token { "Saved" } else { "Add the token in Settings → Integrations & API keys" }.to_string(), if token { ("tag-done", "Set") } else { ("tag-warning", "Missing") }),
-        ("Webhook from Wise", "Wise tells Omnexiar the moment money arrives".to_string(), ("tag-warning", "Not set up")),
-        ("Payer’s reference", "Wise doesn’t share it with personal API tokens for UK and EEA accounts, so payments are suggested by payer and amount for you to confirm".to_string(), ("tag-neutral", "Not shared")),
-        ("Last check", "Checked every 15 minutes".to_string(), ("tag-neutral", "Not yet")),
-    ];
     let accounts = move || ["GBP", "EUR", "USD"].into_iter().map(|c| {
         let (title, line, copy) = st.with(|x| account_lines(x, c));
         let used = st.with(|x| s(&x["accounts"][c], "usedFor"));
@@ -855,19 +837,29 @@ fn wise_page(d: Value) -> AnyView {
             {owner_only()}
             <button type="button" class="btn-primary btn-sm" disabled=move || !dirty.get() || pending.get() on:click=move |_| save.run(())>{move || if pending.get() { "Saving…" } else { "Save changes" }}</button>
         }.into_any()))}
-        {Sec::new("Wise Business").desc("The account invoices are paid into.").render(view! {
-            <div class="flex flex-wrap items-center gap-4">
-                <span class="size-11 rounded-lg bg-surface-2 grid place-items-center text-sm font-semibold shrink-0" aria-hidden="true">"W"</span>
-                <div class="flex-1 min-w-[220px]">
-                    <p class="flex flex-wrap items-center gap-2 text-sm leading-[1.5] font-semibold">{move || format!("Wise Business · {}", st.with(|x| s(x, "accountName")))}<span class=tag_cls>{tag_text}</span></p>
-                    <p class="text-xs leading-[1.5] text-muted">{status_text}</p>
+        {Sec::new("Wise Business").desc("The account invoices are paid into.").render(move || {
+            let status = live.with(|l| l["status"].clone());
+            let state = s(&status, "state");
+            let (tag_cls, tag_text) = if state == "connected" { ("tag-done font-medium", "Connected") } else if state == "error" { ("tag-delayed font-medium", "Connection failed") } else { ("tag-warning font-medium", "Not connected") };
+            let status_text = match state.as_str() {
+                "connected" => format!("Read-only access to {}: balances are read live. Invoices print the bank details below, and Finance marks payments as received.", s(&status, "profileName")),
+                "error" => format!("{} Until then invoices print the bank details below, and Finance marks payments as received by hand.", s(&status, "reason")),
+                _ => "Connecting needs a Wise Business API token, added in Settings → Integrations & API keys. Until then invoices print the bank details below, and Finance marks payments as received by hand.".into(),
+            };
+            view! {
+                <div class="flex flex-wrap items-center gap-4">
+                    <span class="size-11 rounded-lg bg-surface-2 grid place-items-center text-sm font-semibold shrink-0" aria-hidden="true">"W"</span>
+                    <div class="flex-1 min-w-[220px]">
+                        <p class="flex flex-wrap items-center gap-2 text-sm leading-[1.5] font-semibold">{move || format!("Wise Business · {}", st.with(|x| s(x, "accountName")))}<span class=tag_cls>{tag_text}</span></p>
+                        <p class="text-xs leading-[1.5] text-muted">{status_text}</p>
+                    </div>
+                    {if state == "off" {
+                        view! { <a href="/settings/integrations#wise" class="btn-secondary btn-sm shrink-0">"Add the token"</a> }.into_any()
+                    } else {
+                        crate::wise_ui::check_connection(reload)
+                    }}
                 </div>
-                {if state == "off" {
-                    view! { <a href="/settings/integrations#wise" class="btn-secondary btn-sm shrink-0">"Add the token"</a> }.into_any()
-                } else {
-                    view! { <button type="button" class="btn-secondary btn-sm shrink-0" on:click=not_connected>"Check connection"</button> }.into_any()
-                }}
-            </div>
+            }
         })}
         <section class="flex flex-col gap-4" aria-labelledby="wise-bal-h">
             <div class="flex flex-col gap-1">
@@ -875,13 +867,7 @@ fn wise_page(d: Value) -> AnyView {
                 <p class="text-xs leading-[1.5] text-muted max-md:text-[13px]">"Live from Wise."</p>
             </div>
             <div class="grid gap-4 sm:grid-cols-3">
-                {["GBP", "EUR", "USD"].into_iter().map(|c| view! {
-                    <article class="rounded-xl bg-surface p-5 flex flex-col gap-2">
-                        <h3 class="text-xs leading-[1.5] text-muted">{format!("{c} balance")}</h3>
-                        <p class="text-[28px] leading-[1.2] font-bold tracking-[-0.5px] text-faint">"—"</p>
-                        <p class="text-xs leading-[1.5] text-faint">"Connect Wise to see balances"</p>
-                    </article>
-                }).collect_view()}
+                {move || live.with(|l| crate::wise_ui::balance_cards(&l["status"]))}
             </div>
         </section>
         {Sec::new("Account details on invoices").list().desc("The client’s currency decides which account details are printed on the invoice and PDF.").render(view! {
@@ -911,39 +897,8 @@ fn wise_page(d: Value) -> AnyView {
                     }).collect_view()}
                 </ul>
             })}
-        {Sec::new("Payment matching").list()
-            .meta(view! { <span class="tag-warning font-medium">{if auto { "Needs setup" } else { "Off" }}</span> })
-            .desc(format!("Invoices sent with “Mark as paid when the payment arrives” are paid automatically when a Wise payment in the same currency has the invoice number in its reference. Part payments reduce the balance. Anything else waits under Wise payments to check.{}", if matched30 > 0 { format!(" {matched30} matched in the last 30 days.") } else { String::new() }))
-            .render(view! {
-                <dl class="flex flex-col">
-                    {match_rows.into_iter().map(|(label, value, (cls, tag))| view! {
-                        <div class=format!("{LIST_ROW} items-start")>
-                            <div class="flex-1 min-w-0">
-                                <dt class="text-sm leading-[1.5] font-semibold">{label}</dt>
-                                <dd class="text-xs leading-[1.5] text-muted">{value}</dd>
-                            </div>
-                            <span class=format!("{cls} font-medium")>{tag}</span>
-                        </div>
-                    }).collect_view()}
-                </dl>
-                <div class="flex flex-wrap items-center gap-2 pt-1 pb-3">
-                    <button type="button" class="btn-secondary btn-sm" disabled=!token on:click=not_connected>"Check now"</button>
-                    <button type="button" class="btn-primary btn-sm" disabled=!token || webhook.is_none() on:click=not_connected
-                        title=if !token { Some("Add the Wise API token first") } else if webhook.is_none() { Some("APP_URL must be the live https address") } else { None }>"Turn on payment matching"</button>
-                </div>
-                <details class="border-t border-line group" open=true>
-                    <summary class="cursor-pointer text-sm leading-[1.5] font-semibold min-h-11 flex items-center">"How to set it up"</summary>
-                    <ol class="list-decimal pl-5 flex flex-col gap-3 text-xs leading-[1.5] text-muted pb-2">
-                        <li><span class="text-fg font-medium">"API token."</span>" In Wise, open Settings → Developer tools → API tokens, add a token and put it in Settings → Integrations & API keys. Omnexiar never moves money with it."</li>
-                        <li><span class="text-fg font-medium">"Webhook."</span>" Press Turn on payment matching. If Wise doesn’t let the token do that, create it in Wise (Settings → Developer tools → Webhooks): event “Balance update” (balances#update), URL "
-                            <code class="font-mono text-fg break-all">{webhook.clone().unwrap_or_else(|| "https://<your domain>/api/wise/webhook".into())}</code>"."
-                            {webhook.is_none().then_some(" Set APP_URL to the live https address first — Wise only calls https on port 443.")}
-                            " Omnexiar refuses any call that isn’t signed by Wise."</li>
-                        <li><span class="text-fg font-medium">"Reference."</span>" Clients pay with the invoice number as the reference — invoice emails and PDFs already ask for it."</li>
-                        <li><span class="text-fg font-medium">"Payer’s name."</span>" Wise’s webhook says how much arrived but not the reference. The reference is on the balance statement, and Wise no longer lets personal API tokens read statements for UK and EEA accounts. So Omnexiar reads who paid from your Wise activity and lists the payment under Wise payments to check, with the invoice from that client for that amount first. You press Assign; nothing is marked paid on a guess."</li>
-                    </ol>
-                </details>
-            })}
+        {move || live.with(|l| crate::wise_ui::matching_card(&l["matching"], true, reload))}
+        {move || live.with(|l| crate::wise_ui::check_list(arr(l, "toCheckRows"), true, reload))}
         {Sec::new("How invoices use Wise").desc("Saved for every new and unpaid invoice.").render(view! {
             <div>
                 <label class="label mb-1" for="wise-quickpay">"Wise Quick Pay link"</label>
@@ -961,9 +916,7 @@ fn wise_page(d: Value) -> AnyView {
             </div>
         })}
         {Sec::new("Contractor payouts").desc("Wise tells Omnexiar when a payout is funded, sent or cancelled.").render(view! {
-            <div class="flex flex-wrap items-center gap-3">
-                <p class="flex-1 min-w-[200px] text-sm leading-[1.5] text-muted"><span class="tag-new mr-2">"Off"</span>"Connect Wise first (Settings → Integrations & API keys). The webhook is then set up automatically."</p>
-            </div>
+            {move || live.with(|l| crate::wise_ui::transfer_hook_row(&l["transferHook"], reload))}
         })}
         {Sec::new("Access & security").render(view! {
             {["Omnexiar sends money only when an owner or Finance pays a contractor invoice and confirms with their password", "Only owners see balances",

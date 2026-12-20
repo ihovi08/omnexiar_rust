@@ -2,8 +2,8 @@
 //! the contract page (contracts/[id]/page.tsx, ContractBanners.tsx, DocumentBody.tsx, lib/contract-ui.ts) and its
 //! actions (lib/actions/contracts.ts: send, remind, void, delete, duplicate; lib/actions/contract-folders.ts).
 //! Rules: owners (ADMIN) create, send, void, delete and organise; managers see every contract; members see the ones
-//! they created or sign. Email isn't in the Rust build yet: signers who are workspace users get an inbox
-//! notification, and owners copy the personal signing links from the contract page.
+//! they created or sign. Signers are emailed their signature request (mail_contracts.rs); signers who are workspace
+//! users also get an inbox notification, and owners can copy the personal signing links from the contract page.
 use crate::auth::Me;
 use crate::contract_doc::{self as doc, as_kind, contract_document, document_hash, event_hash, kind_label, parse_terms, terms_summary, GENESIS};
 use crate::shared::{audit, notify, Notify};
@@ -562,18 +562,25 @@ pub async fn send(State(state): State<Shared>, me: Me, headers: HeaderMap, Path(
         if c.layout.as_deref() == Some("SIMPLE") { ", Simple agreement layout" } else { "" },
         branding_fingerprint(&c).map(|b| format!("; branding {b}")).unwrap_or_default());
     append_event(db, &id, "SENT", &who, Some(&detail), &meta(&headers)).await?;
+    // The contract is sent once it is saved as SENT; an email that fails is reported, not treated as a failed send.
+    let mut failed: Vec<String> = vec![];
     for s in signers.iter().filter(|s| active_ids(c.sequential, &signers).contains(&s.id)) {
-        invite(db, &c.title, s, &me.name, false).await?;
+        if !invite(db, &c.title, s, &me.name, false).await? { failed.push(s.email.clone()); }
     }
+    if !failed.is_empty() { return Ok(Json(json!({ "ok": true, "warning": format!("Sent, but the email to {} failed. Use Send reminder.", failed.join(", ")) }))); }
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn invite(db: &sqlx::PgPool, title: &str, s: &S, from: &str, reminder: bool) -> Result<(), ApiError> {
+/// inviteSigner(): the inbox notice and the signature request email. Ok(false) when the email didn't go out.
+async fn invite(db: &sqlx::PgPool, title: &str, s: &S, from: &str, reminder: bool) -> Result<bool, ApiError> {
     notify(db, &[s.user_id.clone()], Notify {
         kind: "SIGN_REQUEST", title: format!("{from} {} “{title}”", if reminder { "reminds you to sign" } else { "asked you to sign" }),
         body: None, href: format!("/sign/{}", s.token), actor_name: Some(from.to_string()),
     }, None).await?;
-    Ok(())
+    match crate::mail_contracts::signer_invite(db, &s.id, &s.name, &s.email, &s.token, title, from, reminder).await {
+        Ok(()) => Ok(true),
+        Err(e) => { eprintln!("[contract] invitation email failed {}: {e}", s.email); Ok(false) }
+    }
 }
 
 /// "Send reminder": reminds everyone whose turn it is (6 hours apart per signer).
@@ -592,7 +599,7 @@ pub async fn remind(State(state): State<Shared>, me: Me, headers: HeaderMap, Pat
             return Err(ApiError::bad("A reminder was sent recently. You can remind again 6 hours after the last one."));
         }
         sqlx::query(r#"update "Signer" set "lastRemindedAt" = $2 where id = $1"#).bind(&s.id).bind(now).execute(db).await?;
-        invite(db, &c.title, s, &me.name, true).await?;
+        if !invite(db, &c.title, s, &me.name, true).await? { return Err(ApiError::bad(format!("Couldn't email {}. Try again in a minute.", s.email))); }
         append_event(db, &id, "REMINDED", &who, Some(&format!("reminder to {}", s.email)), &meta(&headers)).await?;
     }
     Ok(Json(json!({ "ok": true })))

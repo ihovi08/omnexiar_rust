@@ -178,6 +178,7 @@ body { background: var(--color-ink); color: var(--color-fg); }
 /* Dialogs rise and settle; their dimmed backdrop fades. */
 [role="dialog"][aria-modal="true"].card, .modal-in { animation: modal-in .4s var(--ease-spring) backwards; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sheet-up { from { transform: translateY(100%); } to { transform: none; } }
 @keyframes slide-in-right { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 /* Moving inside a section (submenu tabs, chat to chat): marked elements don't replay their entrance (ScreenEnter). */
@@ -222,3 +223,21 @@ p { text-align: left; }
 .sheet-row:not(.sheet-row + .sheet-row) { border-top-left-radius: 12px; border-top-right-radius: 12px; margin-top: 4px; }
 .sheet-row:not(:has(+ .sheet-row)) { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; margin-bottom: 8px; }
 .sheet-row:has(+ .sheet-row)::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--color-line-strong); }
+
+/* === mobile === Phone and tablet layouts.
+   A scroll box is the containing block of what it holds: screen-reader-only labels (.sr-only, position:absolute) in a
+   wide table's last columns otherwise sit outside the box's clip and stretch the whole page sideways on phones.
+   In the base layer, so a scroll box that is itself fixed, absolute or sticky keeps that position. */
+@layer base {
+  .overflow-x-auto, .overflow-auto, .overflow-x-scroll { position: relative; }
+}
+/* Grid cells may shrink below their content's width (as min-w-0 does): long text wraps or truncates instead of
+   pushing a one-column phone layout past the screen. A cell's own min-w-* utility still wins. */
+@layer base {
+  .grid > * { min-width: 0; }
+}
+/* Phones: a page header's title block takes its own line, so the buttons beside it wrap underneath instead of
+   squeezing the description into a narrow column. */
+@media (max-width: 767.98px) {
+  .flex-wrap > .flex-1:has(> h1) { flex-basis: 100%; }
+}

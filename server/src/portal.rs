@@ -143,12 +143,13 @@ pub async fn boards(State(state): State<Shared>, me: ClientMe) -> ApiResult<Valu
                select t.title, t."dueDate" from "Task" t where t."boardId" in (select id from g) and not t."clientHidden" and t."archivedAt" is null and t."dueDate" is not null
                and t."columnId" not in (select id from last) order by t."dueDate" limit 1"#,
         ).bind(&id).fetch_optional(db).await?;
-        let team: Vec<String> = sqlx::query_as::<_, (String,)>(
-            r#"select u.name from "User" u where u.active and u.role <> 'CLIENT' and exists(select 1 from "Task" t join "Board" x on x.id = t."boardId"
+        let team: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            r#"select u.id, u.name, u."avatarVersion" from "User" u where u.active and u.role <> 'CLIENT' and exists(select 1 from "Task" t join "Board" x on x.id = t."boardId"
                where t."assigneeId" = u.id and (x.id = $1 or x."parentBoardId" = $1) and not t."clientHidden" and t."archivedAt" is null) order by u.name limit 4"#,
-        ).bind(&id).fetch_all(db).await?.into_iter().map(|r| r.0).collect();
+        ).bind(&id).fetch_all(db).await?;
         c["next"] = json!(next.map(|(t, d)| format!("{t} · {}", day(d))));
-        c["team"] = json!(team);
+        c["team"] = json!(team.iter().map(|u| &u.1).collect::<Vec<_>>());
+        c["teamPhotos"] = json!(team.iter().map(|u| crate::avatars::photo_url(&u.0, u.2.as_deref())).collect::<Vec<_>>());
     }
     Ok(Json(json!({ "company": COMPANY, "cards": cards })))
 }
@@ -156,7 +157,7 @@ pub async fn boards(State(state): State<Shared>, me: ClientMe) -> ApiResult<Valu
 #[derive(sqlx::FromRow)]
 struct TaskCard {
     id: String, title: String, priority: String, labels: Option<String>, #[sqlx(rename = "dueDate")] due_date: Option<NaiveDateTime>,
-    waiting: bool, assignee: Option<String>, comments: i64, #[sqlx(rename = "checkDone")] check_done: i64, #[sqlx(rename = "checkTotal")] check_total: i64,
+    waiting: bool, assignee: Option<String>, assignee_id: Option<String>, comments: i64, #[sqlx(rename = "checkDone")] check_done: i64, #[sqlx(rename = "checkTotal")] check_total: i64,
     #[sqlx(rename = "columnId")] column_id: String,
 }
 
@@ -172,13 +173,13 @@ pub async fn board(State(state): State<Shared>, me: ClientMe, Path(id): Path<Str
         .bind(parent_id.as_deref().unwrap_or(&bid)).fetch_all(db).await?;
     let cols: Vec<(String, String, String)> = sqlx::query_as(r#"select id, name, color from "Column" where "boardId" = $1 order by position"#).bind(&bid).fetch_all(db).await?;
     let task_sql = r#"select t.id, t.title, t.priority, t.labels, t."dueDate", t."clientReviewSince" is not null as waiting,
-            case when a.role <> 'CLIENT' then a.name end as assignee,
+            case when a.role <> 'CLIENT' then a.name end as assignee, case when a.role <> 'CLIENT' then a.id end as assignee_id,
             (select count(*) from "Comment" c join "User" w on w.id = c."authorId" where c."taskId" = t.id and not c.internal and (w.role <> 'CLIENT' or w."clientOrgId" = $2)) as comments,
             (select count(*) from "ChecklistItem" k where k."taskId" = t.id and k.done) as "checkDone", (select count(*) from "ChecklistItem" k where k."taskId" = t.id) as "checkTotal", t."columnId"
         from "Task" t left join "User" a on a.id = t."assigneeId" where t."boardId" = $1 and not t."clientHidden" and t."archivedAt" is null order by t.position"#;
     let card = |t: &TaskCard, done: bool, sub: Option<Value>| json!({
         "id": t.id, "title": t.title, "priority": t.priority, "labels": t.labels, "due": t.due_date.map(|d| d.date().to_string()), "waiting": t.waiting,
-        "assignee": t.assignee, "comments": t.comments, "checkDone": t.check_done, "checkTotal": t.check_total, "done": done, "sub": sub,
+        "assignee": t.assignee, "assigneeId": t.assignee_id, "comments": t.comments, "checkDone": t.check_done, "checkTotal": t.check_total, "done": done, "sub": sub,
     });
     let tasks: Vec<TaskCard> = sqlx::query_as(task_sql).bind(&bid).bind(&me.org_id).fetch_all(db).await?;
     let last = cols.len().saturating_sub(1);
@@ -238,16 +239,16 @@ pub async fn task(State(state): State<Shared>, me: ClientMe, Path(id): Path<Stri
     let db = &state.db;
     limited(format!("portal:read:{}", me.id), 120, 60)?;
     let Some((tid, ..)) = shared_task(db, &me, &id).await? else { return Err(ApiError::not_found("This task isn’t available. It may have been moved or isn’t shared with you.")) };
-    let t: (String, String, Option<String>, String, Option<NaiveDateTime>, Option<String>, bool, Option<String>, String, String, Option<String>) = sqlx::query_as(
+    let t: (String, String, Option<String>, String, Option<NaiveDateTime>, Option<String>, bool, Option<String>, String, String, Option<String>, Option<String>) = sqlx::query_as(
         r#"select t."boardId", t.title, t.description, t.priority, t."dueDate", t.labels, t."clientReviewSince" is not null, t."clientNote", col.name, cb.name,
-                  case when a.role <> 'CLIENT' then a.name end
+                  case when a.role <> 'CLIENT' then a.name end, case when a.role <> 'CLIENT' then a.id end
            from "Task" t join "Column" col on col.id = t."columnId" join "User" cb on cb.id = t."createdById" left join "User" a on a.id = t."assigneeId" where t.id = $1"#,
     ).bind(&tid).fetch_one(db).await?;
     let checklist: Vec<Value> = sqlx::query_as::<_, (String, String, bool)>(r#"select id, text, done from "ChecklistItem" where "taskId" = $1 order by position"#)
         .bind(&tid).fetch_all(db).await?.into_iter().map(|(i, x, d)| json!({ "id": i, "text": x, "done": d })).collect();
     Ok(Json(json!({
         "id": tid, "boardId": t.0, "title": t.1, "description": t.2, "priority": t.3, "due": t.4.map(|d| d.date().to_string()), "labels": t.5,
-        "waiting": t.6, "clientNote": t.7, "status": t.8, "createdBy": t.9, "assignee": t.10, "checklist": checklist, "comments": comments(db, &me, &tid).await?,
+        "waiting": t.6, "clientNote": t.7, "status": t.8, "createdBy": t.9, "assignee": t.10, "assigneeId": t.11, "checklist": checklist, "comments": comments(db, &me, &tid).await?,
     })))
 }
 

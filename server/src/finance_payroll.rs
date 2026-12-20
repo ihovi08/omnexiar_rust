@@ -171,6 +171,7 @@ pub async fn page(State(state): State<Shared>, me: Me, Query(q): Query<PeriodQ>)
         })
     }).collect();
     let payments = match (&closed, closed_at) { (Some((pid, _)), Some(_)) => payments(db, pid, &currency).await?, _ => Value::Null };
+    let payments = crate::wise_payouts::with_lines(db, payments).await?; // === wise ===
     Ok(Json(json!({
         "period": { "start": iso(p.start), "end": iso(p.last()), "payDate": iso(p.pay), "label": p.label() },
         "prev": iso(p.start - Duration::days(14)), "next": iso(p.start + Duration::days(14)),
@@ -363,7 +364,9 @@ pub async fn record_payment(State(state): State<Shared>, me: Me, Path(id): Path<
     let paid_in_full = before.due - amount == 0;
     if paid_in_full {
         money_audit(db, "PAYROLL_PAID", &me, (&lid, &label), &format!("{} paid in full", fmt2(line_amount as i64, &cur))).await;
-        tell(db, std::slice::from_ref(&uid), "PAY_PAID", format!("Your pay for {range} is paid"), fmt2(line_amount as i64, &cur), "/settings?view=account#pay".into(), None, None).await;
+        let (title, amt) = (format!("Your pay for {range} is paid"), fmt2(line_amount as i64, &cur));
+        crate::mail_alerts::person(db, &uid, &title, &[format!("{amt} has been paid to you.")], "/settings?view=account#pay").await;
+        tell(db, std::slice::from_ref(&uid), "PAY_PAID", title, amt, "/settings?view=account#pay".into(), None, None).await;
     }
     Ok(Json(json!({ "ok": if paid_in_full { format!("{name} is paid in full.") } else { format!("{} recorded · {} still due.", fmt2(amount, &cur), fmt2(before.due - amount, &cur)) } })))
 }

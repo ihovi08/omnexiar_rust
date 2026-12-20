@@ -185,7 +185,10 @@ fn MyExpenses(d: Value, reload: Callback<()>) -> impl IntoView {
                     {if contractor {
                         view! { <A href="/my-invoices" attr:class="self-start inline-flex items-center min-h-11 -my-2 text-sm font-semibold text-brand-text hover:underline">"Bank details: Finance → Invoices"</A> }.into_any()
                     } else {
-                        view! { <a href="/settings?view=account#pay" class="self-start inline-flex items-center min-h-11 -my-2 text-sm font-semibold text-brand-text hover:underline">{if b(&d, "hasBank") { "Bank details and my pay" } else { "My pay" }}</a> }.into_any()
+                        view! {
+                            <crate::wise_ui::BankDetailsButton payee="staff" target="me" has=b(&d, "hasBank") wise=b(&d, "wise") currency=s(&d, "currency") done=reload />
+                            <a href="/settings?view=account#pay" class="self-start inline-flex items-center min-h-11 -my-2 text-sm font-semibold text-brand-text hover:underline">{if b(&d, "hasBank") { "Bank details and my pay" } else { "My pay" }}</a>
+                        }.into_any()
                     }}
                 </div>
                 {d["owed"].as_str().map(|o| view! {

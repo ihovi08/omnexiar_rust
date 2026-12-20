@@ -48,6 +48,7 @@ pub(crate) async fn complete(db: &sqlx::PgPool, id: &str, m: &Meta) -> Result<()
     if updated.rows_affected() != 1 { return Ok(()); }
     append_event(db, id, "SEALED", "system", Some(&format!("final PDF sha256 {hash}; PAdES seal cert sha256 {fp}")), m).await?;
 
+    crate::mail_contracts::completed(db, id).await;
     let (title, creator): (String, String) = sqlx::query_as(r#"select title, "createdById" from "Contract" where id = $1"#).bind(id).fetch_one(db).await?;
     let users: Vec<Option<String>> = sqlx::query_scalar(r#"select "userId" from "Signer" where "contractId" = $1"#).bind(id).fetch_all(db).await?;
     let mut ids = vec![Some(creator)];

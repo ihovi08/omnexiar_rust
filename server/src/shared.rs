@@ -64,7 +64,8 @@ fn pref_for(kind: &str, href: &str) -> Option<(&'static str, bool)> {
 }
 
 /// Inbox notifications, honouring each person's in-app switch (Settings → Notifications).
-/// Not ported yet: email, browser/iPhone push, live pop-ups and Slack relay (they are skipped, not faked).
+/// Email goes out per each person's email switches (mail_notify.rs) and live pop-ups through live_hub.rs.
+/// Not ported yet: browser/iPhone push and Slack relay (they are skipped, not faked).
 pub async fn notify(db: &sqlx::PgPool, ids: &[Option<String>], n: Notify<'_>, except: Option<&str>) -> Result<Vec<String>, ApiError> {
     let mut want: Vec<String> = ids.iter().flatten().filter(|id| Some(id.as_str()) != except).cloned().collect();
     want.sort();
@@ -92,6 +93,8 @@ pub async fn notify(db: &sqlx::PgPool, ids: &[Option<String>], n: Notify<'_>, ex
         }
     }
     let body: Option<String> = n.body.map(|b| b.chars().take(200).collect());
+    // Email per each person's Settings → Notifications (mail_notify.rs), in the background.
+    crate::mail_notify::emails(db, want.clone(), n.kind, &n.title, body.as_deref(), &n.href);
     for uid in &to {
         sqlx::query(r#"insert into "Notification" (id, "userId", type, title, body, href, "actorName", read, "createdAt") values ($1, $2, $3, $4, $5, $6, $7, false, $8)"#)
             .bind(util::new_id())
@@ -105,6 +108,8 @@ pub async fn notify(db: &sqlx::PgPool, ids: &[Option<String>], n: Notify<'_>, ex
             .execute(db)
             .await?;
     }
+    // Live pop-up and bell in each recipient's open tabs (the emitTo in notify.ts).
+    crate::live_hub::notified(db, &to, n.kind, &n.title, body.as_deref(), &n.href, n.actor_name.as_deref()).await;
     Ok(to)
 }
 

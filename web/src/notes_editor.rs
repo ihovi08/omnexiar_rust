@@ -900,7 +900,7 @@ fn thread_card(ed: Ed, t: Value) -> impl IntoView {
             {t["quote"].as_str().map(|q| view! { <p class="flex gap-2 text-xs leading-[1.5] text-faint"><span class="w-0.5 shrink-0 rounded bg-warning" aria-hidden="true"></span>{format!("“{q}”")}</p> })}
             {arr(&t, "messages").into_iter().map(|m| view! {
                 <div class="flex gap-2">
-                    <Avatar name=s(&m["author"], "name") size=20 />
+                    <Avatar name=s(&m["author"], "name") size=20 photo=m["author"]["photo"].as_str().map(String::from) />
                     <div class="min-w-0 text-xs leading-[1.5]">
                         <p><span class="font-semibold text-fg">{s(&m["author"], "name")}</span>" "<span class="text-faint">{when(&s(&m, "at"))}</span></p>
                         <p class="text-fg whitespace-pre-wrap break-words">{inline_view(&s(&m, "body"), &json!({}))}</p>
@@ -1092,7 +1092,7 @@ fn SharePopover(ed: Ed, close: Callback<()>) -> impl IntoView {
                                     {list.into_iter().map(|c| { let (cid, cname) = (s(&c, "id"), s(&c, "name")); view! {
                                         <li><button type="button" role="option" aria-selected="false" on:click=move |_| { picked.set(Some((cid.clone(), cname.clone()))); cands.set(vec![]); }
                                             class="w-full flex items-center gap-2.5 rounded px-2 py-1.5 min-h-11 text-left hover:bg-hover">
-                                            <Avatar name=s(&c, "name") size=24 />
+                                            <Avatar name=s(&c, "name") size=24 photo=c["photo"].as_str().map(String::from) />
                                             <span class="text-xs leading-[1.5] min-w-0"><span class="block text-fg">{s(&c, "name")}</span><span class="block text-faint truncate">{s(&c, "email")}</span></span>
                                         </button></li>
                                     }}).collect_view()}
@@ -1103,7 +1103,7 @@ fn SharePopover(ed: Ed, close: Callback<()>) -> impl IntoView {
                     <p class="eyebrow">"People with access"</p>
                     <div class="flex flex-col gap-3 max-h-[260px] overflow-y-auto -mx-1 px-1">
                         <div class="flex items-center gap-2.5">
-                            <Avatar name=s(&me, "name") size=32 />
+                            <Avatar name=s(&me, "name") size=32 photo=me["photo"].as_str().map(String::from) />
                             <div class="flex-1 min-w-0 flex flex-col gap-0.5 text-xs leading-[1.5]"><span class="text-fg">{format!("{} (you)", s(&me, "name"))}</span><span class="text-faint truncate">{s(&me, "email")}</span></div>
                             {level_btn(s(&me, "id"), "Your access".into(), s(&me, "level"), true, false)}
                         </div>
@@ -1122,7 +1122,7 @@ fn SharePopover(ed: Ed, close: Callback<()>) -> impl IntoView {
                             let is_owner = uid == owner;
                             view! {
                                 <div class="flex items-center gap-2.5">
-                                    <Avatar name=s(&m, "name") size=32 />
+                                    <Avatar name=s(&m, "name") size=32 photo=m["photo"].as_str().map(String::from) />
                                     <div class="flex-1 min-w-0 flex flex-col gap-0.5 text-xs leading-[1.5]"><span class="text-fg">{s(&m, "name")}</span>
                                         <span class="text-faint truncate">{m["title"].as_str().map(str::to_string).unwrap_or_else(|| s(&m, "email"))}</span></div>
                                     {level_btn(uid, format!("{}’s access", s(&m, "name")), s(&m, "level"), !can_share() || is_owner, !is_owner)}
@@ -1493,7 +1493,7 @@ pub fn Editor(data: RwSignal<Option<Value>>, page_id: String) -> impl IntoView {
                             <div class="relative">
                                 <button type="button" disabled=!full on:click=move |_| prop_menu.set(Some("owner")) class="flex items-center gap-1.5 rounded px-1 -mx-1 min-h-6 hover:enabled:bg-surface-2">
                                     {move || match dv("owner").as_object().map(|o| o["name"].as_str().unwrap_or_default().to_string()) {
-                                        Some(n) => view! { <Avatar name=n.clone() size=24 /><span class="text-xs leading-[1.5] text-fg">{n}</span> }.into_any(),
+                                        Some(n) => view! { <Avatar name=n.clone() size=24 photo=dv("owner")["photo"].as_str().map(String::from) /><span class="text-xs leading-[1.5] text-fg">{n}</span> }.into_any(),
                                         None => view! { <span class="text-xs leading-[1.5] text-faint">"—"</span> }.into_any(),
                                     }}
                                 </button>

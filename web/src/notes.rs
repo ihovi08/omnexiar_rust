@@ -677,7 +677,7 @@ fn home_body(h: Value, tpl: RwSignal<Option<Value>>) -> impl IntoView {
                             <span class="text-sm leading-[1.5] font-semibold text-fg">{s(&r, "title")}</span>
                             <span class="text-xs leading-[1.5] text-faint">{s(&r, "path")}</span>
                             <span class="flex items-center gap-1.5">
-                                {arr(&r, "people").into_iter().map(|p| view! { <Avatar name=s(&p, "name") size=24 /> }).collect_view()}
+                                {arr(&r, "people").into_iter().map(|p| view! { <Avatar name=s(&p, "name") size=24 photo=p["photo"].as_str().map(String::from) /> }).collect_view()}
                                 <span class="text-xs leading-[1.5] text-faint">{edited_line(&s(&r, "byId"), &s(&r, "byName"), &s(&r, "at"), &me)}</span>
                             </span>
                         </A>
@@ -695,7 +695,7 @@ fn home_body(h: Value, tpl: RwSignal<Option<Value>>) -> impl IntoView {
                             <span class="text-sm leading-[1.5] font-semibold text-fg">{s(&sp, "name")}</span>
                             <span class="text-xs leading-[1.5] text-faint">{s(&sp, "meta")}</span>
                             <span class="flex flex-col gap-1.5">
-                                <span class="flex items-center gap-1.5">{arr(&sp, "people").into_iter().map(|p| view! { <Avatar name=s(&p, "name") size=24 /> }).collect_view()}</span>
+                                <span class="flex items-center gap-1.5">{arr(&sp, "people").into_iter().map(|p| view! { <Avatar name=s(&p, "name") size=24 photo=p["photo"].as_str().map(String::from) /> }).collect_view()}</span>
                                 <span class="text-xs leading-[1.5] text-muted">{s(&sp, "access")}</span>
                             </span>
                         </A>
@@ -918,7 +918,7 @@ pub fn Updates() -> impl IntoView {
                         view! {
                             <li>
                                 <A href=format!("/notes/p/{}", s(&page, "id")) attr:class="flex items-start gap-3 px-4 py-3 hover:bg-surface-2">
-                                    <Avatar name=s(&i["user"], "name") size=28 />
+                                    <Avatar name=s(&i["user"], "name") size=28 photo=i["user"]["photo"].as_str().map(String::from) />
                                     <div class="flex-1 min-w-0 text-xs leading-[1.5]">
                                         <p class="text-fg">
                                             <span class="font-semibold">{s(&i["user"], "name")}</span>{format!(" {} ", if comment { "commented on".to_string() } else { s(&i, "text") })}
@@ -1079,7 +1079,7 @@ fn space_body(sp: Value) -> impl IntoView {
                                     {list.into_iter().map(|p| { let (pid, name, sid) = (s(&p, "id"), s(&p, "name"), i4.clone()); view! {
                                         <li><button type="button" class="w-full flex items-center gap-2.5 rounded px-2 py-1.5 min-h-11 text-left hover:bg-hover"
                                             on:click=move |_| { q.set(String::new()); run(format!("/api/notes/spaces/{sid}/member"), json!({ "userId": pid, "level": "EDIT" }), Some(format!("{name} can edit"))); }>
-                                            <Avatar name=s(&p, "name") size=24 />
+                                            <Avatar name=s(&p, "name") size=24 photo=p["photo"].as_str().map(String::from) />
                                             <span class="text-xs"><span class="block text-fg">{s(&p, "name")}</span><span class="block text-faint">{s(&p, "email")}</span></span>
                                         </button></li>
                                     }}).collect_view()}
@@ -1097,7 +1097,7 @@ fn space_body(sp: Value) -> impl IntoView {
                             let (u1, u2, sid) = (uid.clone(), uid.clone(), i5.clone());
                             view! {
                                 <li class="flex items-center gap-2.5">
-                                    <Avatar name=name.clone() size=32 />
+                                    <Avatar name=name.clone() size=32 photo=m["photo"].as_str().map(String::from) />
                                     <span class="flex-1 min-w-0 text-xs leading-[1.5]">
                                         <span class="block text-fg truncate">{format!("{name}{}", if uid == me { " (you)" } else { "" })}</span>
                                         <span class="block text-faint truncate">{sub}</span>

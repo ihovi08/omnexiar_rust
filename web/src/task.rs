@@ -56,6 +56,8 @@ struct Check {
 struct Comment {
     id: String,
     author: String,
+    #[serde(default)]
+    author_photo: Option<String>,
     author_role: String,
     body: String,
     created_at: String,
@@ -225,6 +227,9 @@ pub fn TaskDrawer(
         });
     };
     load();
+    // Live: reload when the board changes, but never while you're typing in this drawer.
+    let live_load = crate::live::debounced(move || crate::live::when_not_typing("aside[role=dialog]", move || load()));
+    crate::live::on(move |name, _| if name == "board:changed" || name == "connect" { live_load() });
 
     // Every write reloads the task and the board; failures come back as a toast.
     let write = move |path: String, body: Value, mark_saved: bool| {
@@ -1010,7 +1015,7 @@ fn CommentItem(
     let resolved = c.resolved_at.is_some();
     view! {
         <div class="flex gap-2.5">
-            <Avatar name=c.author.clone() size=24 />
+            <Avatar name=c.author.clone() size=24 photo=c.author_photo.clone() />
             <div class="flex-1 min-w-0">
                 <p class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
                     <span class="font-medium leading-[1.3] text-fg truncate">{c.author.clone()}</span>

@@ -50,6 +50,49 @@ mod team;
 mod timeoff;
 mod times;
 mod util;
+// === live ===
+mod live_api;
+mod live_hub;
+// === access ===
+mod access_account;
+mod access_register;
+mod access_sso;
+// === pages ===
+mod pages_finances;
+mod pages_help;
+mod pages_import;
+mod pages_misc;
+mod pages_shared;
+// === email ===
+mod email_auto_invoices;
+mod email_invoices;
+mod email_jobs;
+mod email_reset;
+mod mail;
+mod mail_alerts;
+mod mail_contracts;
+mod mail_notify;
+mod mail_secrets;
+// === mobile ===
+mod mobile_shell;
+// === times-mobile ===
+mod times_mobile;
+// === api ===
+mod api_ai;
+mod api_mcp;
+mod api_secrets;
+mod api_tools;
+mod api_v1;
+// === wise ===
+mod wise_api;
+mod wise_match;
+mod wise_matching;
+mod wise_payouts;
+mod wise_secret;
+// === avatars ===
+mod avatars;
+// === search ===
+mod search_api;
 
 use axum::{
     extract::Request,
@@ -437,13 +480,97 @@ async fn main() {
         .route("/chat/messages/{id}/react", post(chat::react))
         .route("/chat/upload", post(chat_files::upload).layer(axum::extract::DefaultBodyLimit::max(100 * 1024 * 1024)))
         .route("/chat/files/{id}", get(chat_files::file))
-        .fallback(|| async { ApiError::not_found("Not found") });
+        // === live ===
+        .route("/live", get(live_api::poll))
+        .route("/nav-counts", get(live_api::nav_counts))
+        .route("/nav-menu", get(live_api::nav_menu))
+        .route("/inbox", get(live_api::inbox))
+        .route("/inbox/read-all", post(live_api::inbox_read_all))
+        .route("/inbox/{id}/read", post(live_api::inbox_read))
+        .route("/realtime/report", post(live_api::realtime_report))
+        .route("/client-error", post(live_api::client_error))
+        .route("/push/device", post(live_api::device_register).delete(live_api::device_remove))
+        // === access ===
+        .route("/auth/register", get(access_register::page).post(access_register::register))
+        .route("/auth/expired", get(access_account::expired))
+        .route("/auth/login/mfa/ticket", get(access_account::mfa_ticket))
+        .route("/auth/login/mfa/cancel", post(access_account::mfa_cancel))
+        .route("/auth/sso", get(access_sso::public))
+        .route("/auth/sso/start", get(access_sso::start))
+        .route("/auth/sso/callback", get(access_sso::callback))
+        .route("/account", get(access_account::page))
+        .route("/account/password", post(access_account::change_password))
+        .route("/account/sign-out-everywhere", post(access_account::sign_out_everywhere))
+        .route("/account/email", post(access_account::set_email))
+        // === pages ===
+        .route("/help", get(pages_help::list))
+        .route("/help/{slug}", get(pages_help::doc))
+        .route("/shared", get(pages_shared::overview))
+        .route("/shared/reports/{id}", get(pages_shared::report))
+        .route("/shared/notes", post(pages_shared::create))
+        .route("/shared/notes/{id}", get(pages_shared::note).post(pages_shared::save))
+        .route("/boards/{id}/finances", get(pages_finances::page).post(pages_finances::save))
+        .route("/timesheet/rules", get(pages_misc::time_rules))
+        .route("/contracts/{id}/preview-page", get(pages_misc::contract_preview))
+        .route("/invoice-page/{id}", get(pages_misc::invoice_page))
+        .route("/import", post(pages_import::import).layer(axum::extract::DefaultBodyLimit::max(pages_import::MAX_IMPORT_BYTES + 64 * 1024)))
+        // === email ===
+        .route("/auth/forgot", post(email_reset::request))
+        .route("/auth/reset", get(email_reset::status).post(email_reset::reset))
+        .route("/mail/status", get(email_invoices::status))
+        .route("/mail/test", post(email_invoices::test))
+        .route("/invoices/{id}/email", post(email_invoices::send_invoice))
+        .route("/invoices/{id}/remind", post(email_invoices::remind_now))
+        // === mobile ===
+        .route("/mobile/shell", get(mobile_shell::shell))
+        .route("/mobile/today", get(mobile_shell::today))
+        // === times-mobile ===
+        .route("/times/mobile/approvals", get(times_mobile::approvals))
+        .route("/times/mobile/people", get(times_mobile::people))
+        // === api ===
+        .nest("/v1", api_v1::router())
+        .route("/mcp", post(api_mcp::post).get(api_mcp::not_allowed).delete(api_mcp::not_allowed))
+        .route("/ask", get(api_ai::availability).post(api_ai::ask))
+        .route("/ask/confirm", post(api_ai::confirm))
+        .route("/ask/cancel", post(api_ai::cancel))
+        // === wise ===
+        .route("/wise/webhook", post(wise_matching::webhook))
+        .route("/wise/to-check", get(wise_matching::to_check_page))
+        .route("/wise/payments/{id}/assign", post(wise_matching::assign))
+        .route("/wise/payments/{id}/dismiss", post(wise_matching::dismiss))
+        .route("/wise/check-now", post(wise_matching::check_now))
+        .route("/settings/wise/refresh", post(wise_matching::refresh_connection))
+        .route("/settings/wise/matching", post(wise_matching::turn_on))
+        .route("/settings/wise/transfer-webhook", post(wise_matching::set_up_transfer_webhook))
+        .route("/wise/bank/form", post(wise_payouts::bank_form))
+        .route("/wise/bank/save", post(wise_payouts::bank_save))
+        .route("/bills/{id}/wise", post(wise_payouts::pay_bill))
+        .route("/bill-payments/{id}/refresh", post(wise_payouts::refresh_bill_payment))
+        .route("/expenses/{id}/wise", post(wise_payouts::pay_expense))
+        .route("/payroll/lines/{id}/wise", post(wise_payouts::pay_payroll_line))
+        .route("/payroll/wise", post(wise_payouts::pay_period))
+        .route("/payouts/{id}/refresh", post(wise_payouts::refresh_payout))
+        // === avatars ===
+        .route("/avatar/{id}", get(avatars::avatar))
+        // === search ===
+        .route("/search", get(search_api::search))
+        .route("/search/palette", get(search_api::palette))
+        .fallback(|| async { ApiError::not_found("Not found") })
+        // board:changed after writes to a board, its tasks, columns, checklists and comments.
+        .layer(middleware::from_fn_with_state(state.clone(), live_api::track_boards));
+
+    // === email === invoice and time tracking reminders (server.ts startInvoiceReminders / startTimeReminders)
+    email_jobs::start(state.db.clone());
+
+    wise_matching::start(state.db.clone()); // === wise === (matching job + transfer webhook check)
 
     let dist = std::env::var("WEB_DIST").unwrap_or_else(|_| "web/dist".into());
     let web = ServeDir::new(&dist).fallback(ServeFile::new(format!("{dist}/index.html")));
     let app = Router::new()
         .nest("/api", api)
         .fallback_service(web)
+        // === avatars ===
+        .layer(middleware::from_fn_with_state(state.clone(), avatars::with_photos))
         .layer(middleware::from_fn(same_origin))
         .with_state(state);
 
@@ -456,7 +583,12 @@ async fn main() {
 
 /// Writes must come from this site: a POST whose Origin isn't this host is refused (CSRF guard on top of SameSite=Lax).
 async fn same_origin(req: Request, next: Next) -> Response {
-    if req.method() != Method::GET && req.method() != Method::HEAD {
+    // === api === The native app API and the MCP endpoint never read cookies (bearer tokens only), so there is no
+    // session to forge; the MCP endpoint checks a browser Origin itself.
+    let bearer_only = req.uri().path().starts_with("/api/v1/") || req.uri().path() == "/api/mcp";
+    // === wise === Wise's webhook comes from Wise (no Origin); it is checked by its RSA signature instead.
+    let signed_webhook = req.uri().path() == "/api/wise/webhook";
+    if !bearer_only && !signed_webhook && req.method() != Method::GET && req.method() != Method::HEAD {
         let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
         let origin = req.headers().get(header::ORIGIN).and_then(|h| h.to_str().ok());
         let ok = match origin {

@@ -154,6 +154,8 @@ struct Task {
     priority: String,
     position: f64,
     assignee: Option<String>,
+    #[serde(default)]
+    assignee_photo: Option<String>,
     comments: i64,
     logged_sec: i64,
     #[serde(default)]
@@ -248,6 +250,10 @@ pub fn BoardPage() -> impl IntoView {
         });
     });
     let refresh = Callback::new(move |_| { reload.try_update(|n| *n += 1); });
+    // Live (BoardView's board:changed): other people's changes show at once; after a dropped link, catch up.
+    Effect::new(move |_| crate::live::join(format!("board:{}", id())));
+    let live_reload = crate::live::debounced(move || { reload.try_update(|n| *n += 1); });
+    crate::live::on(move |name, _| if name == "board:changed" || name == "connect" { live_reload() });
 
     // The open task lives in the address (?task=…), so links from notifications open it.
     let open = RwSignal::new(use_query_map().with_untracked(|q| q.get("task")));
@@ -557,6 +563,15 @@ fn Kanban(
     let dragging = RwSignal::new(None::<String>);
     let new_column = RwSignal::new(String::new());
     let board_id = board.id.clone();
+    // "New task" in the command palette and "C" on a board open the first column's quick add.
+    let first_col = board.columns.first().map(|c| c.id.clone());
+    let adding_in = use_context::<AddingIn>().map(|a| a.0);
+    let quick = window_event_listener_untyped("fd:quick-add", move |_| {
+        if let (Some(col), Some(a)) = (first_col.clone(), adding_in) {
+            if can_edit { a.try_set(Some(col)); }
+        }
+    });
+    on_cleanup(move || quick.remove());
     let archived = board.archived.clone();
     let shows = move |t: &Task| {
         let f = filter.get().trim().to_lowercase();
@@ -897,7 +912,7 @@ where
                                 <span title=format!("{} logged", duration(task.logged_sec))>{hours_compact(task.logged_sec)}</span>
                             </span>
                         })}
-                        {task.assignee.clone().map(|a| view! { <Avatar name=a size=24 /> })}
+                        {task.assignee.clone().map(|a| view! { <Avatar name=a size=24 photo=task.assignee_photo.clone() /> })}
                     </span>
                 </div>
             </div>

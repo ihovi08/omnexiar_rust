@@ -211,6 +211,13 @@ async fn require_space(db: &sqlx::PgPool, v: &V, id: &str, need: u8) -> Result<(
     Ok((s, l))
 }
 
+// === api ===
+/// requireSpaceLevel(user, spaceId, "EDIT") for the assistant's note tool: the space's name when `me` may add pages.
+pub(crate) async fn editable_space_name(state: &Shared, me: &Me, id: &str) -> Result<String, ApiError> {
+    let v = guard(state, me).await?;
+    Ok(require_space(&state.db, &v, id, EDIT).await?.0.name)
+}
+
 fn tree(pages: &[&Page], parent: Option<&str>) -> Vec<Value> {
     pages.iter().filter(|p| p.parent_id.as_deref() == parent)
         .map(|p| json!({ "id": p.id, "title": p.title_or(), "icon": p.icon, "children": tree(pages, Some(&p.id)) })).collect()
@@ -248,14 +255,14 @@ const BLOCK_TYPES: [&str; 16] = ["p", "h1", "h2", "h3", "bullet", "numbered", "t
 const MAX_BLOCKS: usize = 1500;
 const MAX_TEXT: usize = 8000;
 
-fn new_block_id() -> String {
+pub(crate) fn new_block_id() -> String {
     const A: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut r = rand::thread_rng();
     (0..12).map(|_| A[r.gen_range(0..36)] as char).collect()
 }
 
 /// The stored blocks, or none when the JSON doesn't match the block model (parseBlocks).
-fn parse_blocks(content: &str) -> Vec<Value> {
+pub(crate) fn parse_blocks(content: &str) -> Vec<Value> {
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(content) else { return vec![] };
     if list.len() > MAX_BLOCKS { return vec![]; }
     let ok = list.iter().all(|b| {
@@ -267,14 +274,14 @@ fn parse_blocks(content: &str) -> Vec<Value> {
     if ok { list } else { vec![] }
 }
 
-fn inline_plain(text: &str) -> String {
+pub(crate) fn inline_plain(text: &str) -> String {
     inline_tokens(text).into_iter().map(|t| match t {
         Tok::Text(s) | Tok::Mention(s) | Tok::Bold(s) | Tok::Strike(s) | Tok::Code(s) | Tok::Italic(s) => s,
         Tok::Task(s, _) | Tok::Link(s, _) => s,
     }).collect()
 }
 
-fn blocks_to_plain(blocks: &[Value]) -> String {
+pub(crate) fn blocks_to_plain(blocks: &[Value]) -> String {
     let mut out: Vec<String> = vec![];
     for b in blocks {
         if let Some(t) = b["text"].as_str().filter(|t| !t.is_empty()) { out.push(inline_plain(t)); }
@@ -289,7 +296,7 @@ fn blocks_to_plain(blocks: &[Value]) -> String {
 fn clip(s: &str, n: usize) -> String { s.chars().take(n).collect() }
 
 /// Markdown import (markdownToBlocks).
-fn markdown_to_blocks(md: &str) -> Vec<Value> {
+pub(crate) fn markdown_to_blocks(md: &str) -> Vec<Value> {
     let text = md.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out: Vec<Value> = vec![];
@@ -1185,4 +1192,17 @@ mod tests {
         assert_eq!(b[7]["lang"], "js");
         assert_eq!(b[8]["rows"], json!([["A", "B"], ["1", "2"]]));
     }
+}
+
+// === search ===
+/// ⌘K search (src/lib/actions/search.ts): the first `limit` pages the caller can read whose title (or "Untitled")
+/// contains `term`, ignoring case, as (id, title, icon, space is private, space name).
+pub(crate) async fn search_visible_pages(db: &sqlx::PgPool, me: &Me, term: &str, limit: usize) -> Result<Vec<(String, String, String, bool, String)>, ApiError> {
+    let v = V { id: me.id.clone(), role: me.role.clone() };
+    let vis = load_visible(db, &v).await?;
+    let t = term.to_lowercase();
+    Ok(vis.pages.iter().filter(|p| p.title_or().to_lowercase().contains(&t)).take(limit).map(|p| {
+        let space = vis.spaces.iter().find(|(s, _)| s.id == p.space_id).map(|(s, _)| s);
+        (p.id.clone(), p.title_or(), p.icon.clone(), space.map(|s| s.is_private).unwrap_or(false), space.map(|s| s.name.clone()).unwrap_or_default())
+    }).collect())
 }

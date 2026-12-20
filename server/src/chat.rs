@@ -56,6 +56,8 @@ pub fn bump(channel: &str) {
     static N: AtomicU64 = AtomicU64::new(1);
     let v = base() + N.fetch_add(1, Ordering::Relaxed);
     live().lock().unwrap_or_else(|e| e.into_inner()).versions.insert(channel.to_string(), v);
+    // Open chats reload at once (live_hub.rs; the 3-second poll stays as the fallback).
+    crate::live_hub::to_room(&format!("channel:{channel}"), "channel:changed", json!({ "channelId": channel }), None);
 }
 fn version(channel: &str) -> u64 { live().lock().unwrap_or_else(|e| e.into_inner()).versions.get(channel).copied().unwrap_or(base()) }
 fn touch(uid: &str) {
@@ -68,7 +70,11 @@ fn touch(uid: &str) {
 fn online_ids() -> Vec<String> {
     let l = live().lock().unwrap_or_else(|e| e.into_inner());
     let t = now_ms();
-    l.seen.iter().filter(|(_, v)| t - **v < 20_000).map(|(k, _)| k.clone()).collect()
+    let mut ids: Vec<String> = l.seen.iter().filter(|(_, v)| t - **v < 20_000).map(|(k, _)| k.clone()).collect();
+    drop(l);
+    // Anyone with Omnexiar open (a live connection), as Socket.IO presence counts them.
+    for id in crate::live_hub::online_ids() { if !ids.contains(&id) { ids.push(id); } }
+    ids
 }
 fn typing_now(channel: &str, me: &str) -> Vec<Value> {
     let mut l = live().lock().unwrap_or_else(|e| e.into_inner());
@@ -294,6 +300,9 @@ async fn nav(db: &sqlx::PgPool, me: &Me, open: Option<&str>) -> Result<Vec<Value
         .collect())
 }
 
+/// The chat list as the nav hover menu needs it (live_api.rs nav_menu).
+pub async fn nav_items(db: &sqlx::PgPool, me: &Me) -> Result<Vec<Value>, ApiError> { nav(db, me, None).await }
+
 #[derive(Deserialize)]
 pub struct NavQ { open: Option<String> }
 
@@ -350,7 +359,12 @@ async fn member_list(db: &sqlx::PgPool, channel: &str) -> Result<Vec<(String, St
 }
 
 async fn mark_read(db: &sqlx::PgPool, channel: &str, uid: &str) -> Result<(), ApiError> {
-    sqlx::query(r#"update "ChannelMember" set "lastReadAt" = $3 where "channelId" = $1 and "userId" = $2"#).bind(channel).bind(uid).bind(util::now()).execute(db).await?;
+    let at = util::now();
+    let r = sqlx::query(r#"update "ChannelMember" set "lastReadAt" = $3 where "channelId" = $1 and "userId" = $2"#).bind(channel).bind(uid).bind(at).execute(db).await?;
+    // "Seen" for the others in the chat (Socket.IO channel:read).
+    if r.rows_affected() > 0 {
+        crate::live_hub::to_room(&format!("channel:{channel}"), "channel:read", json!({ "channelId": channel, "userId": uid, "at": iso(at) }), Some(uid));
+    }
     Ok(())
 }
 
@@ -526,8 +540,16 @@ pub async fn send(State(state): State<Shared>, me: Me, Path(id): Path<String>, J
     .bind(&id).fetch_all(db).await?;
     let place = if ch.is_direct { "a direct message".to_string() } else { format!("#{}", ch.name) };
     let first_kind = msg["attachments"].get(0).and_then(|a| a["kind"].as_str()).map(String::from);
+    // Chat list previews and nav badges in every member's tabs (Socket.IO channel:activity); never for thread replies.
+    let activity = (parent.is_none()).then(|| json!({ "channelId": id, "fromId": me.id, "preview": {
+        "id": mid, "author": me.name, "authorId": me.id, "at": msg["createdAt"],
+        "body": if !body.is_empty() { body.clone() } else if let Some((k, _)) = &card { ref_fallback(k).into() } else { String::new() },
+        "attachment": msg["attachments"].get(0).map(|a| json!({ "kind": a["kind"], "name": a["name"] })),
+    } }));
+    if let Some(a) = &activity { crate::live_hub::to_user(&me.id, "channel:activity", a.clone()); }
     for (uid, name, role, org) in members {
         if uid == me.id || !actor_access(db, &uid, &role, org.as_deref(), &id).await? { continue; }
+        if let Some(a) = &activity { crate::live_hub::to_user(&uid, "channel:activity", a.clone()); }
         let href = format!("/chat/{id}");
         if !body.is_empty() && body.contains(&format!("@{name}")) {
             shared::notify(db, &[Some(uid)], shared::Notify { kind: "MENTION", title: format!("{} mentioned you in {place}", me.name), body: Some(body.clone()), href, actor_name: Some(me.name.clone()) }, None).await?;
@@ -600,7 +622,8 @@ pub async fn react(State(state): State<Shared>, me: Me, Path(id): Path<String>, 
 pub async fn typing(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
     if util::hit(&format!("sock:typing:{}", me.id), 10, 10).is_err() { return Ok(Json(json!({ "ok": false }))); }
     can_access(&state.db, &me, &id).await?.ok_or_else(gone)?;
-    live().lock().unwrap_or_else(|e| e.into_inner()).typing.insert((id, me.id.clone()), (me.name.clone(), now_ms()));
+    live().lock().unwrap_or_else(|e| e.into_inner()).typing.insert((id.clone(), me.id.clone()), (me.name.clone(), now_ms()));
+    crate::live_hub::to_room(&format!("channel:{id}"), "typing", json!({ "channelId": id, "userId": me.id, "name": me.name }), Some(&me.id));
     Ok(Json(json!({ "ok": true })))
 }
 

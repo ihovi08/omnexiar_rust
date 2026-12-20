@@ -11,7 +11,7 @@ use crate::{auth::Me, util, ApiError, ApiResult, Shared};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use chrono::{Duration, NaiveDateTime};
+use chrono::NaiveDateTime;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -34,8 +34,6 @@ fn hm(sec: i64) -> String { let m = (sec as f64 / 60.0).round() as i64; format!(
 fn hours(h: f64) -> String { if h.fract() == 0.0 { format!("{}", h as i64) } else { format!("{h}") } }
 fn id40(s: &str) -> Result<String, ApiError> { if s.is_empty() || s.len() > 64 { Err(ApiError::bad("Invalid input")) } else { Ok(s.to_string()) } }
 fn owner(me: &Me) -> Result<(), ApiError> { if me.role == "ADMIN" { Ok(()) } else { Err(ApiError::forbidden("Only owners can do that.")) } }
-fn dev_links() -> bool { std::env::var("DEV_INVITE_LINKS").map(|v| v == "1").unwrap_or(false) }
-const NO_MAIL: &str = "Sending invitations needs email, which isn't in the Rust build yet.";
 
 /// People pages: owners, managers and Finance. Members → /dashboard; anyone without pay access → 404.
 fn gate(me: &Me) -> Result<(), ApiError> {
@@ -139,6 +137,7 @@ async fn detail(db: &sqlx::PgPool, s: &Sub, is_owner: bool, bills: bool) -> Resu
     let st = display_status(&s.status, s.ended_at.is_some(), s.setup_at.is_some(), contract.as_ref().map(|c| c.status.as_str()));
     let (label, tag) = status_label(st);
     let cur = s.currency.as_str();
+    let wise = crate::wise_api::ready(db).await; // === wise ===
     let kind = contract.as_ref().and_then(|c| as_kind(c.kind.as_deref()));
     let terms: Option<Terms> = contract.as_ref().and_then(|c| parse_terms(c.terms.as_deref()));
     let signed = contract.as_ref().map(|c| c.status == "COMPLETED").unwrap_or(false);
@@ -223,7 +222,8 @@ async fn detail(db: &sqlx::PgPool, s: &Sub, is_owner: bool, bills: bool) -> Resu
         "progress": match current { None => format!("All steps done — {} can invoice", s.legal_name), Some(i) => format!("Step {} of 3", i + 1) },
         "current": current, "steps": steps, "pay": pay, "invoices": invoices, "details": details,
         "user": user.map(|u| json!({ "id": u.0, "name": u.1, "managerId": u.3, "managerName": u.4 })),
-        "bank": s.bank_summary.clone().unwrap_or_else(|| "Connect Wise in Settings → Integrations & API keys to pay with Wise".into()),
+        "bank": s.bank_summary.clone().unwrap_or_else(|| if wise { "Not added yet".into() } else { "Connect Wise in Settings → Integrations & API keys to pay with Wise".into() }),
+        "wise": { "ready": wise, "has": s.bank_summary.is_some(), "currency": s.currency }, // === wise ===
         "edit": { "kind": s.kind, "name": s.name, "email": s.email, "legalName": if s.legal_name == s.name { String::new() } else { s.legal_name.clone() },
                   "companyNumber": s.company_number.clone().unwrap_or_default(), "taxId": s.tax_id.clone().unwrap_or_default(), "address": s.address.clone().unwrap_or_default(),
                   "boardIds": boards.iter().map(|b| b.0.clone()).collect::<Vec<_>>() },
@@ -402,7 +402,7 @@ pub async fn send(State(state): State<Shared>, me: Me, headers: HeaderMap, Path(
     Ok(Json(json!({ "ok": format!("Contract sent for signature.{warning}") })))
 }
 
-/// POST /api/subcontractors/{id}/invite — resendSubcontractorInvite (single-use, 7 days; the link only with DEV_INVITE_LINKS=1).
+/// POST /api/subcontractors/{id}/invite — resendSubcontractorInvite (single-use, 7 days, emailed; the link only in local demos without SMTP).
 pub async fn invite(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
     owner(&me)?;
     if util::hit(&format!("subk-invite:{}", me.id), 10, 600).is_err() { return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Too many invitations — wait a few minutes and try again".into())); }
@@ -410,21 +410,10 @@ pub async fn invite(State(state): State<Shared>, me: Me, Path(id): Path<String>)
     let s = load(db, &id40(&id)?).await?;
     let (taken,): (bool,) = sqlx::query_as(r#"select exists(select 1 from "User" where lower(email) = lower($1))"#).bind(&s.email).fetch_one(db).await?;
     if s.user_id.is_some() || taken { return Err(ApiError::bad("They already have an account")); }
-    if !dev_links() { return Err(ApiError::bad(NO_MAIL)); }
-    use base64::Engine;
-    use rand::RngCore;
-    use sha2::{Digest, Sha256};
-    let mut raw = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut raw);
-    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
-    let hash = Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let now = util::now();
-    sqlx::query(r#"update "Invite" set "expiresAt" = $2 where email = $1 and "usedAt" is null"#).bind(&s.email).bind(now).execute(db).await?;
-    sqlx::query(r#"insert into "Invite" (id, email, role, "tokenHash", "invitedById", "expiresAt", "createdAt") values ($1, $2, 'MEMBER', $3, $4, $5, $6)"#)
-        .bind(util::new_id()).bind(&s.email).bind(&hash).bind(&me.id).bind(now + Duration::days(7)).bind(now).execute(db).await?;
-    audit(db, "INVITE_SENT", "PEOPLE", Some((&me.id, &me.name)), Some(("", &s.email)), Some("as contractor (member)")).await;
-    let base = std::env::var("APP_URL").unwrap_or_else(|_| "http://localhost:3000".into());
-    Ok(Json(json!({ "ok": format!("Invitation sent to {}.", s.email), "link": format!("{base}/register?invite={token}") })))
+    // issueTeamInvite(…, { asSubcontractor: true }): emailed; the link is shown only in local demos without SMTP.
+    let link = crate::people::issue_as(&state, &me, &s.email, "MEMBER", true).await?;
+    let link = if crate::mail::dev() && !crate::mail::ready(db).await { Some(link) } else { None };
+    Ok(Json(json!({ "ok": format!("Invitation sent to {}.", s.email), "link": link })))
 }
 
 /// Signs the account out everywhere and releases its reports and MCP tokens (end and delete).

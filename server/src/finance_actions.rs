@@ -1,7 +1,7 @@
 //! Invoice actions (src/lib/actions/finance.ts): create, add approved hours, save, mark sent, reminders, payments,
 //! mark paid and undo, void, credit notes, discard and duplicate. Every action re-checks the role (owners and Finance),
 //! is rate-limited, and never trusts amounts, VAT percentages, totals or numbers from the browser: the server works
-//! them out again. Emailing an invoice or a reminder isn't in the Rust build.
+//! them out again. Emailing an invoice or a reminder is in email_invoices.rs.
 use super::*;
 use crate::shared::audit;
 use serde::Deserialize;
@@ -25,7 +25,7 @@ async fn money_audit(db: &sqlx::PgPool, action: &str, me: &Me, target: (&str, &s
 fn guard(me: &Me) -> Result<(), ApiError> { pay_only(me)?; limit(me, "finance", 60, 60) }
 
 /// nextInvoiceNumber(): one more than the highest counter this year. Callers hold the numbering lock.
-async fn next_invoice_number(tx: &mut Tx<'_>, format: &str, year: i32) -> Result<String, ApiError> {
+pub(crate) async fn next_invoice_number(tx: &mut Tx<'_>, format: &str, year: i32) -> Result<String, ApiError> {
     sqlx::query("select pg_advisory_xact_lock(731100418)").execute(&mut **tx).await?;
     let prefix = fm::number_prefix(format, year);
     let rows: Vec<String> = sqlx::query_scalar(r#"select number from "Invoice" where left(number, $2) = $1"#).bind(&prefix).bind(prefix.chars().count() as i32).fetch_all(&mut **tx).await?;
@@ -351,7 +351,7 @@ pub async fn save(State(state): State<Shared>, me: Me, Path(id): Path<String>, J
 }
 
 /// assertSendable(): required fields filled and at least one line.
-fn assert_sendable(settings: &Invoicing, inv: &Full) -> Result<(), ApiError> {
+pub(crate) fn assert_sendable(settings: &Invoicing, inv: &Full) -> Result<(), ApiError> {
     let fields = json_map(&inv.inv.custom_fields);
     let missing: Vec<String> = settings.required_for(&inv.client.id, &json_list(&inv.client.required_fields)).iter()
         .filter(|f| fields.get(&f.id).and_then(|v| v.as_str()).is_none_or(|v| v.is_empty())).map(|f| f.name.clone()).collect();

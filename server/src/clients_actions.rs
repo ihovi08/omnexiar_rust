@@ -2,8 +2,8 @@
 //! deleteClientOrg (src/lib/actions/finance.ts), setClientTradingName (actions/trading-names.ts) and the portal actions
 //! in src/lib/actions/clients.ts (createClientOrg, inviteClientUser, setBoardShared, createSharedChannel,
 //! sendForApproval, withdrawApproval, postClientUpdate, setClientAccess, removeClientUser, revokeClientInvite,
-//! linkFinanceClient, inviteClientPeopleAction, removeClientPerson). Email isn't in the Rust build: invitations are
-//! only created with DEV_INVITE_LINKS=1, which shows the link (like the Next app in development without SMTP).
+//! linkFinanceClient, inviteClientPeopleAction, removeClientPerson). Invitations are emailed in the client's trading
+//! name (client-invites.ts); with DEV_INVITE_LINKS=1 and no SMTP (local demos) the link is also shown.
 use super::{client_people, plural, NOT_FREE};
 use crate::finance::{self as fin, can_see_pay, ld, limit, pay_only, rate_at, rate_history};
 use crate::finance_math::{self as fm, d_mmm, d_mmm_y};
@@ -17,8 +17,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-fn dev_links() -> bool { std::env::var("DEV_INVITE_LINKS").map(|v| v == "1").unwrap_or(false) }
-const NO_MAIL: &str = "Sending invitations needs email, which isn't in the Rust build yet.";
+/// Never hand the link out when email works — otherwise staff could register as the client.
+async fn show_links(db: &sqlx::PgPool) -> bool { crate::mail::dev() && !crate::mail::ready(db).await }
 fn id40(s: &str) -> Result<String, ApiError> { if s.is_empty() || s.len() > 40 { Err(ApiError::bad("Invalid input")) } else { Ok(s.to_string()) } }
 fn valid_email(e: &str) -> bool {
     let Some((l, d)) = e.split_once('@') else { return false };
@@ -248,8 +248,15 @@ async fn send_client_invite(db: &sqlx::PgPool, me: &Me, org: &(String, String), 
     sqlx::query(r#"insert into "Invite" (id, email, role, "clientOrgId", "tokenHash", "invitedById", "expiresAt", "createdAt") values ($1, $2, 'CLIENT', $3, $4, $5, $6, $7)"#)
         .bind(util::new_id()).bind(email).bind(&org.0).bind(&hash).bind(&me.id).bind(now + Duration::days(7)).bind(now).execute(db).await?;
     audit(db, "INVITE_SENT", "PEOPLE", Some((&me.id, &me.name)), Some(("", email)), Some(&format!("as client of {}", org.1))).await;
-    let base = std::env::var("APP_URL").unwrap_or_else(|_| "http://localhost:3000".into());
-    Ok(format!("{base}/register?invite={token}"))
+    let link = format!("{}/register?invite={token}", util::app_url());
+    let finance_client: Option<String> = sqlx::query_scalar::<_, Option<String>>(r#"select "financeClientId" from "ClientOrg" where id = $1"#).bind(&org.0).fetch_optional(db).await?.flatten();
+    let body = crate::mail::Email::new(format!("Join the {} client portal", org.1)).kicker("Client portal invite").greeting("Hi,")
+        .p(format!("{} at {{{{brand}}}} invited you to follow your projects in the client portal.", me.name))
+        .p(format!("You'll see only what's shared with {}: project progress, deliverables to approve, contracts to sign, invoices and your shared conversation.", org.1))
+        .button("Create your account", link.clone()).after("The link works once and is valid for 7 days.");
+    crate::mail::send(db, email, &format!("{} invited you to the {} client portal", me.name, org.1), body, crate::mail::Opts::client(finance_client)).await
+        .map_err(|e| ApiError::bad(format!("Couldn't email {email}: {e}")))?;
+    Ok(link)
 }
 
 async fn ensure_client_org(db: &sqlx::PgPool, client_id: &str, by: &str) -> Result<(String, String), ApiError> {
@@ -345,7 +352,6 @@ pub async fn invite_people(State(state): State<Shared>, me: Me, Path(id): Path<S
         format!("{} already {} an Omnexiar account (e.g. a team member), so {} can't get a client portal invite. Add {} with a different email.", in_use.join(", "), if one { "has" } else { "have" }, if one { "it" } else { "they" }, if one { "this person" } else { "them" })
     };
     if people.is_empty() { return Err(ApiError::bad(if in_use_txt.is_empty() { "Everyone already has an account or an open invite.".to_string() } else { in_use_txt })); }
-    if !dev_links() { return Err(ApiError::bad(NO_MAIL)); }
     let o = ensure_client_org(db, &id, &me.id).await?;
     let board = ensure_client_board(db, &id, &o, &me.id).await?;
     if let Err(e) = ensure_notes_space(db, &o, &me.id, board.as_deref()).await { eprintln!("[client-invites] notes space failed: {}", e.1); }
@@ -356,7 +362,8 @@ pub async fn invite_people(State(state): State<Shared>, me: Me, Path(id): Path<S
     for e in emails { if taken.contains(&e) { continue; } links.push(send_client_invite(db, &me, &o, &e).await?); sent.push(e); }
     if sent.is_empty() { return Err(ApiError::bad(if in_use_txt.is_empty() { "Everyone already has an account or an open invite.".to_string() } else { in_use_txt })); }
     let head = if sent.len() == 1 { format!("Invitation sent to {}.", sent[0]) } else { format!("{} invitations sent.", sent.len()) };
-    Ok(Json(json!({ "ok": if in_use_txt.is_empty() { head } else { format!("{head} {in_use_txt}") }, "link": links.first() })))
+    let link = if show_links(db).await { links.first().cloned() } else { None };
+    Ok(Json(json!({ "ok": if in_use_txt.is_empty() { head } else { format!("{head} {in_use_txt}") }, "link": link })))
 }
 
 #[derive(Deserialize)]
@@ -537,8 +544,8 @@ pub async fn org_invite(State(state): State<Shared>, me: Me, Path(id): Path<Stri
     if sqlx::query_scalar::<_, String>(&format!(r#"select id from "User" where lower(email) = $1 and {NOT_FREE}"#)).bind(&email).fetch_optional(db).await?.is_some() {
         return Err(ApiError::bad("That person already has an account."));
     }
-    if !dev_links() { return Err(ApiError::bad(NO_MAIL)); }
     let link = send_client_invite(db, &me, &o, &email).await?;
+    let link = if show_links(db).await { Some(link) } else { None };
     Ok(Json(json!({ "ok": format!("Invitation sent to {email}."), "link": link })))
 }
 

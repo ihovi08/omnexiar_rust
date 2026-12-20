@@ -237,7 +237,7 @@ fn table(d: &Value, open: RwSignal<Option<String>>, reload: Callback<()>) -> imp
                                 <td class="pl-4 pr-1 py-2.5">
                                     <div class="flex items-center gap-3">
                                         <span class="relative shrink-0">
-                                            <Avatar name=name.clone() size=40 />
+                                            <Avatar name=name.clone() size=40 photo=os(&u, "photo") />
                                             {b(&u, "online").then(|| view! { <span class="absolute right-0 bottom-0 size-2.5 rounded-full bg-delivered ring-2 ring-surface" aria-label="Online"></span> })}
                                         </span>
                                         <div class="min-w-0 flex flex-col gap-0.5">
@@ -366,6 +366,8 @@ fn drawer(u: Value, me_id: String, admin: bool, can_pay: bool, managers: Vec<(St
     let optional = if orig_role == "MEMBER" { "optional for members" } else { "recommended" };
     let pay_rate = os(&u, "payRate").unwrap_or_else(|| "not set".into());
     let payee = u["payee"].as_object().map(|p| p.get("summary").and_then(|v| v.as_str()).unwrap_or("not added").to_string());
+    // === wise === "Add bank details" for a person's pay (owners and Finance, Wise connected).
+    let (payee_wise, payee_cur, uid) = (u["payee"]["wise"].as_bool().unwrap_or(false), u["payee"]["currency"].as_str().unwrap_or("GBP").to_string(), u["id"].as_str().unwrap_or_default().to_string());
     let mgrs = managers.clone();
     let (f1, f2) = (first.clone(), first.clone());
     let manager_help = move || {
@@ -385,7 +387,7 @@ fn drawer(u: Value, me_id: String, admin: bool, can_pay: bool, managers: Vec<(St
             <div role="dialog" aria-modal="true" aria-labelledby="member-title"
                 class="w-full max-w-[480px] max-h-[90vh] card shadow-2xl flex flex-col overflow-hidden animate-[modal-in_.45s_var(--ease-spring)]">
                 <div class="flex items-start gap-3 p-6 pb-4">
-                    <Avatar name=name.clone() size=40 />
+                    <Avatar name=name.clone() size=40 photo=os(&u, "photo") />
                     <div class="flex-1 min-w-0">
                         <h2 id="member-title" class="text-base leading-[1.4] font-semibold">{name.clone()}{(!active).then(|| view! { <span class="tag-new ml-2 text-xs font-medium">"deactivated"</span> })}</h2>
                         <p class="text-xs leading-[1.5] text-muted truncate">{head_sub}</p>
@@ -448,6 +450,7 @@ fn drawer(u: Value, me_id: String, admin: bool, can_pay: bool, managers: Vec<(St
                     {payee.filter(|_| can_pay).map(|p| view! {
                         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-[1.5]">
                             <span class="flex-1 min-w-0 text-muted break-words">{format!("Bank details for pay · {p}")}</span>
+                            <crate::wise_ui::BankDetailsButton payee="staff" target=uid.clone() has=p != "not added" wise=payee_wise currency=payee_cur.clone() done=reload /> // === wise ===
                         </div>
                     })}
                     {mfa.map(|on| view! {

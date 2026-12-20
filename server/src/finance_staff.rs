@@ -108,7 +108,7 @@ pub(crate) fn pay_state_tag(s: &str) -> &'static str {
 pub(crate) async fn payers(db: &sqlx::PgPool, except: Option<&str>) -> Result<Vec<String>, ApiError> {
     Ok(sqlx::query_scalar(r#"select id from "User" where active and role in ('ADMIN', 'FINANCE') and ($1::text is null or id <> $1)"#).bind(except).fetch_all(db).await?)
 }
-/// In-app notification (email isn't in the Rust build). Never fails the action.
+/// In-app notification; the callers email through mail_alerts.rs. Never fails the action.
 pub(crate) async fn tell(db: &sqlx::PgPool, to: &[String], kind: &str, title: String, body: String, href: String, actor: Option<&str>, except: Option<&str>) {
     let ids: Vec<Option<String>> = to.iter().map(|s| Some(s.clone())).collect();
     let _ = notify(db, &ids, Notify { kind, title, body: Some(body), href, actor_name: actor.map(String::from) }, except).await;

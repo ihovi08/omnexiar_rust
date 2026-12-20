@@ -1,6 +1,8 @@
 //! Omnexiar web, in Rust (Leptos → WebAssembly). Markup and classes are copied from the Next.js app so the
 //! screens look the same; style.css is built from the same src/app/globals.css.
 mod api;
+// === api ===
+mod api_ask;
 mod automations;
 mod board;
 mod chat;
@@ -38,6 +40,28 @@ mod task;
 mod times;
 mod ui;
 mod verify;
+// === live ===
+mod live;
+mod live_nav;
+mod live_ui;
+// === access ===
+mod access_auth;
+// === pages ===
+mod pages_finances;
+mod pages_help;
+mod pages_import;
+mod pages_misc;
+mod pages_shared;
+// === email ===
+mod email_auth;
+// === mobile ===
+mod mobile_shell;
+mod mobile_today;
+// === wise ===
+mod wise_ui;
+// === search ===
+mod search_icons;
+mod search_palette;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -49,6 +73,7 @@ use serde_json::{json, Value};
 
 fn main() {
     console_error_panic_hook::set_once();
+    live_ui::install_reporter();
     leptos::mount::mount_to_body(App);
 }
 
@@ -68,6 +93,14 @@ fn App() -> impl IntoView {
                 <Route path=path!("/portal") view=portal::PortalRedirect />
                 <Route path=path!("/portal/*any") view=portal::PortalRedirect />
                 <Route path=path!("/login") view=Login />
+                // === access ===
+                <Route path=path!("/register") view=access_auth::RegisterPage />
+                <Route path=path!("/login/sso") view=access_auth::SsoPage />
+                <Route path=path!("/login/2fa") view=access_auth::TwoFactorPage />
+                <Route path=path!("/account") view=|| view! { <Shell><access_auth::ClientAccountPage /></Shell> } />
+                // === email ===
+                <Route path=path!("/forgot-password") view=email_auth::ForgotPassword />
+                <Route path=path!("/reset-password") view=email_auth::ResetPassword />
                 <Route path=path!("/verify") view=verify::VerifyPage />
                 <Route path=path!("/sign/:token") view=sign::SignPage />
                 <Route path=path!("/projects") view=|| view! { <Shell><projects::Projects /></Shell> } />
@@ -79,7 +112,7 @@ fn App() -> impl IntoView {
                 <Route path=path!("/team/subcontractors") view=|| view! { <Shell><subk::SubkPage /></Shell> } />
                 <Route path=path!("/team/planning") view=|| view! { <Redirect path="/timesheet?tab=planning&team=mine&view=months" /> } />
                 <Route path=path!("/times") view=|| view! { <Redirect path="/timesheet" /> } />
-                <ParentRoute path=path!("/notes") view=|| view! { <Shell><notes::Layout /></Shell> }>
+                <ParentRoute path=path!("/notes") view=|| view! { <Shell><pages_shared::NotesOr><notes::Layout /></pages_shared::NotesOr></Shell> }>
                     <Route path=path!("") view=notes::Home />
                     <Route path=path!("trash") view=notes::Trash />
                     <Route path=path!("updates") view=notes::Updates />
@@ -115,6 +148,18 @@ fn App() -> impl IntoView {
                     <Route path=path!("trading-names") view=settings_money::TradingNames />
                     <Route path=path!("wise") view=settings_money::Wise />
                 </ParentRoute>
+                // === pages ===
+                <Route path=path!("/help") view=|| view! { <Shell><pages_help::HelpPage /></Shell> } />
+                <Route path=path!("/help/:slug") view=|| view! { <Shell><pages_help::HelpDocPage /></Shell> } />
+                <Route path=path!("/shared") view=|| view! { <Shell><pages_shared::ClientGate staff_to="/dashboard"><pages_shared::SharedPage /></pages_shared::ClientGate></Shell> } />
+                <Route path=path!("/shared/reports/:id") view=|| view! { <Shell><pages_shared::ClientGate staff_to="/timesheet?tab=reports&view=saved"><pages_shared::SharedReport /></pages_shared::ClientGate></Shell> } />
+                <Route path=path!("/shared/notes/:id") view=|| view! { <Shell><pages_shared::ClientGate staff_to="/notes"><pages_shared::SharedNote /></pages_shared::ClientGate></Shell> } />
+                <Route path=path!("/boards/:id/finances") view=|| view! { <Shell><pages_finances::FinancesPage /></Shell> } />
+                <Route path=path!("/contracts/:id/preview") view=|| view! { <Shell><pages_misc::ContractPreview /></Shell> } />
+                <Route path=path!("/invoices/:id") view=|| view! { <Shell><pages_misc::InvoicePage /></Shell> } />
+                // === mobile ===
+                // The phone More tab opens a sheet; /more only keeps old links working (app/(app)/more/page.tsx).
+                <Route path=path!("/more") view=|| view! { <Redirect path="/dashboard" /> } />
             </Routes>
         </Router>
     }
@@ -130,6 +175,15 @@ pub struct Me {
     pub subcontractor: bool,
     #[serde(default, rename = "seePay")]
     pub see_pay: bool,
+    /// The role requires two-factor and it isn't set up yet: only /settings works until it is.
+    #[serde(default, rename = "mfaSetupRequired")]
+    pub mfa_setup_required: bool,
+    /// A client user's organisation (the phone Account sheet caption).
+    #[serde(default, rename = "orgName")]
+    pub org_name: Option<String>,
+    /// Profile photo URL (/api/avatar/<id>?v=…), None when there's no photo.
+    #[serde(default)]
+    pub photo: Option<String>,
 }
 
 pub fn initials(name: &str) -> String {
@@ -138,9 +192,10 @@ pub fn initials(name: &str) -> String {
 
 pub fn first_name(name: &str) -> String { name.split_whitespace().next().unwrap_or("").to_string() }
 
-/// Avatars are always a grey disc with Ink initials (src/components/Avatar.tsx).
+/// Avatars are a grey disc with Ink initials (src/components/Avatar.tsx). A profile photo, when present, covers the
+/// disc; if it's missing or fails to load the initials show.
 #[component]
-pub fn Avatar(name: String, size: u32) -> impl IntoView {
+pub fn Avatar(name: String, size: u32, #[prop(optional_no_strip)] photo: Option<String>) -> impl IntoView {
     let class = if size <= 24 {
         "inline-flex items-center justify-center rounded-full text-ink select-none font-normal leading-[1.5]"
     } else if size <= 32 {
@@ -153,6 +208,15 @@ pub fn Avatar(name: String, size: u32) -> impl IntoView {
     view! {
         <span class="relative inline-flex shrink-0" title=name.clone()>
             <span class=class style=style>{initials(&name)}</span>
+            {photo.map(|src| {
+                let failed = RwSignal::new(false);
+                view! {
+                    <Show when=move || !failed.get()>
+                        <img src=src.clone() alt="" loading="lazy" decoding="async" class="absolute inset-0 rounded-full object-cover"
+                            style=format!("width:{size}px;height:{size}px") on:error=move |_| failed.set(true) />
+                    </Show>
+                }
+            })}
         </span>
     }
 }
@@ -201,12 +265,16 @@ fn nav_for(m: Option<&Me>) -> Vec<(&'static str, &'static str, &'static str)> {
 fn Shell(children: Children) -> impl IntoView {
     let me = RwSignal::new(None::<Me>);
     provide_context(me);
+    live_ui::shell_live();
+    mobile_shell::provide_shell_data();
     let menu = RwSignal::new(false);
     let now = RwSignal::new(0u32);
     spawn_local(async move {
         if let Ok(m) = api::get::<Me>("/api/me").await {
             // Client accounts only reach the portal pages (lib/client-paths.ts); anything else goes to their Overview.
             if m.role == "CLIENT" && !portal::client_page(&window().location().pathname().unwrap_or_default()) { let _ = window().location().replace("/dashboard"); }
+            // requireUser(): everything except Account & security (which hosts the setup) opens the two-factor setup.
+            if m.mfa_setup_required && window().location().pathname().unwrap_or_default() != "/settings" { api::open_mfa_setup(); }
             me.set(Some(m));
         }
     });
@@ -227,6 +295,10 @@ fn Shell(children: Children) -> impl IntoView {
     view! {
         <a href="#main" class="sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:z-[200] btn-primary">"Skip to content"</a>
         <div class="flex flex-col h-dvh overflow-hidden">
+            // Phones (below md) get the Figma Mobile Screens shell: a top bar and a bottom tab bar with More
+            // (mobile_shell.rs); the desktop header and nav are hidden there.
+            <mobile_shell::MobileTopBar />
+            <div class="hidden md:contents">
             <header class="h-[54px] shrink-0 bg-surface border-b border-line flex items-center justify-between gap-4 px-4 md:px-8">
                 <div class="flex items-center gap-[52px] min-w-0">
                     <A href="/dashboard" attr:aria-label="Omnexiar home" attr:class="shrink-0">
@@ -250,6 +322,10 @@ fn Shell(children: Children) -> impl IntoView {
                     </div>
                 </div>
                 <div class="flex items-center gap-3 md:gap-3.5 shrink-0">
+                    // === api ===
+                    {move || me.get().filter(|m| m.role != "CLIENT").map(|_| view! { <api_ask::AskPanel /> })}
+                    // The search pill opens the palette (search_palette.rs); client users get no palette (AppHeader.tsx).
+                    {move || me.get().filter(|m| m.role != "CLIENT").map(|_| view! {
                     <button class="hidden md:flex hit-44 items-center gap-2.5 h-[35px] w-[260px] rounded-full border border-hover bg-surface-2 px-3 text-sm text-faint hover:border-line-strong">
                         <img src="/brand/icons/search-fill.svg" alt="" aria-hidden="true" width="16" height="16" class="size-4 shrink-0" />
                         <span class="flex-1 text-left">"Search or jump to…"</span>
@@ -258,18 +334,15 @@ fn Shell(children: Children) -> impl IntoView {
                     <button class="md:hidden size-[35px] hit-44 grid place-items-center rounded-full border border-hover bg-surface-2 text-fg hover:border-line-strong" aria-label="Search">
                         <img src="/brand/icons/search-fill.svg" alt="" aria-hidden="true" width="16" height="16" class="size-4 shrink-0" />
                     </button>
-                    <div class="relative">
-                        <button aria-label="Notifications" class="hit-44 size-[35px] grid place-items-center rounded-full border transition-colors border-hover bg-surface-2 text-fg hover:border-line-strong">
-                            <img src="/brand/icons/bell-fill.svg" alt="" aria-hidden="true" width="16" height="16" class="size-4" />
-                        </button>
-                    </div>
+                    })}
+                    <live_ui::Bell />
                     <A href="/settings" attr:aria-label="Settings" attr:title="Settings" attr:class="hidden sm:grid size-[35px] hit-44 place-items-center rounded-full border transition-colors border-hover bg-surface-2 text-fg hover:border-line-strong">
                         <img src="/brand/icons/settings-fill.svg" alt="" aria-hidden="true" width="16" height="16" class="size-4" />
                     </A>
                     <div class="relative">
                         <button aria-haspopup="menu" aria-expanded=move || menu.get().to_string() class="flex items-center gap-2.5 rounded-[11px] py-0.5 text-left" on:click=move |_| menu.update(|m| *m = !*m)>
                             {move || me.get().map(|m| view! {
-                                <Avatar name=m.name.clone() size=35 />
+                                <Avatar name=m.name.clone() size=35 photo=m.photo.clone() />
                                 <span class="hidden xl:flex flex-col whitespace-nowrap">
                                     <span class="text-sm leading-[1.5] font-semibold">{m.name.clone()}</span>
                                     <span class="text-xs leading-[1.5] text-muted">{m.title.clone().unwrap_or_default()}</span>
@@ -293,7 +366,7 @@ fn Shell(children: Children) -> impl IntoView {
                                 p.starts_with(href) || (href == "/projects" && p.starts_with("/boards")) || (href == "/my-invoices" && p.starts_with("/expenses"))
                             };
                             view! {
-                                <div class="h-full flex">
+                                <live_nav::NavMenu href=href label=label>
                                     <A href=href attr:class=move || if active() {
                                         "relative flex items-center gap-2 h-full px-3 text-sm leading-[1.5] font-semibold whitespace-nowrap transition-colors text-brand-text"
                                     } else {
@@ -302,21 +375,27 @@ fn Shell(children: Children) -> impl IntoView {
                                         <span class=move || if active() { "size-4 grid place-items-center shrink-0 text-brand-text" } else { "size-4 grid place-items-center shrink-0 text-subtle" }
                                             aria-hidden="true" inner_html=icon></span>
                                         {label}
+                                        <live_ui::NavBadge href=href />
                                         <Show when=active>
                                             <span class="absolute inset-x-0 bottom-0 h-0.5 bg-brand origin-center animate-[grow-x_.45s_var(--ease-spring)]" aria-hidden="true"></span>
                                         </Show>
                                     </A>
-                                </div>
+                                </live_nav::NavMenu>
                             }
                         }).collect_view()}
                     </div>
                 </div>
                 <div class="flex-1"></div>
             </nav>
+            </div>
             <main id="main" tabindex="-1" class="flex-1 overflow-auto outline-none bg-ink">
                 {children()}
+                // Phones: keeps the end of long pages clear of the tab bar and timer mini bar.
+                <div aria-hidden="true" class="md:hidden h-[calc(var(--mobile-chrome,72px)_+_16px)]"></div>
             </main>
         </div>
+        <mobile_shell::MobileBottomBar />
+        <search_palette::CommandPalette /> // === search ===
     }
 }
 
@@ -481,6 +560,7 @@ fn Login() -> impl IntoView {
                         } else {
                             view! { <button class="btn-primary w-full" disabled=busy>{move || if busy.get() { "Signing in…" } else { "Sign in" }}</button> }.into_any()
                         }}
+                        <access_auth::SsoButton />
                     </form>
                     <p class="text-sm leading-[1.5] text-muted mt-4">"New here? You’ll need an invitation from your workspace owner."</p>
                     </Show>

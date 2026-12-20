@@ -107,8 +107,9 @@ pub(crate) async fn check_password(db: &sqlx::PgPool, kind: &str, me: &Me, passw
 // ───────────── Settings sidebar ─────────────
 
 /// The sidebar: owners see the Workspace group and the Setup guide; everyone else sees who manages the workspace.
-pub async fn nav(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
-    let admin = me.role == "ADMIN";
+pub async fn nav(State(state): State<Shared>, crate::auth::MeSetup(me, setup_required): crate::auth::MeSetup) -> ApiResult<Value> {
+    // While a required two-factor setup is pending, owners see only their own account (settings/layout.tsx).
+    let admin = me.role == "ADMIN" && !setup_required;
     let setup = if admin { let (_, done, total) = crate::settings_workspace::setup_steps(&state.db, &me.id).await?; json!({ "done": done, "total": total }) } else { Value::Null };
     let first: Option<String> = if admin { None } else {
         sqlx::query_scalar(r#"select name from "User" where role = 'ADMIN' and active order by "createdAt" asc limit 1"#).fetch_optional(&state.db).await?
@@ -124,7 +125,7 @@ pub(crate) fn mfa_required(role: &str) -> bool {
     raw.split(',').map(|r| r.trim().to_uppercase()).any(|r| !r.is_empty() && r == role)
 }
 
-pub async fn account(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
+pub async fn account(State(state): State<Shared>, crate::auth::MeSetup(me, setup_required): crate::auth::MeSetup) -> ApiResult<Value> {
     type Row = (String, String, Option<String>, String, Option<String>, Option<String>, Option<NaiveDateTime>, Option<NaiveDateTime>, NaiveDateTime, Option<NaiveDateTime>);
     let (email, name, title, color, avatar, clocks, last, verified, created, totp): Row = sqlx::query_as(
         r#"select email, name, title, "avatarColor", "avatarData", clocks, "lastLoginAt", "emailVerifiedAt", "createdAt", "totpEnabledAt" from "User" where id = $1"#,
@@ -140,7 +141,7 @@ pub async fn account(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
     Ok(Json(json!({
         "email": email, "role": me.role, "name": name, "title": title, "avatarColor": color, "avatarData": avatar, "clocks": clocks,
         "lastLoginAt": iso_opt(last), "emailVerifiedAt": iso_opt(verified), "createdAt": iso(created),
-        "totpEnabled": totp.is_some(), "recoveryLeft": recovery, "mfaRequired": mfa_required(&me.role),
+        "totpEnabled": totp.is_some(), "recoveryLeft": recovery, "mfaRequired": mfa_required(&me.role), "mfaSetupRequired": setup_required,
         "passwordChangedAt": iso_opt(pw),
         "company": { "name": cname, "timezone": tz, "currency": cur },
     })))
@@ -269,8 +270,8 @@ pub(crate) fn password_problem(p: &str) -> Option<&'static str> {
 }
 
 /// changePassword(): checks the current password, signs every other device out and re-issues this session.
-/// The alert email isn't sent: email isn't connected in this version.
-pub async fn change_password(State(state): State<Shared>, me: Me, jar: CookieJar, Json(b): Json<PasswordIn>) -> Result<Response, ApiError> {
+/// Emails a security alert (mail_alerts.rs).
+pub async fn change_password(State(state): State<Shared>, crate::auth::MeSetup(me, _): crate::auth::MeSetup, jar: CookieJar, Json(b): Json<PasswordIn>) -> Result<Response, ApiError> {
     throttle(&format!("pwchange:{}", me.id), 5, 900)?;
     if let Some(p) = password_problem(&b.next) { return Err(ApiError::bad(p)); }
     let hash: String = sqlx::query_scalar(r#"select "passwordHash" from "User" where id = $1"#).bind(&me.id).fetch_one(&state.db).await?;
@@ -283,11 +284,14 @@ pub async fn change_password(State(state): State<Shared>, me: Me, jar: CookieJar
         .bind(&me.id).bind(&new_hash).fetch_one(&state.db).await?;
     let jar = crate::auth::issue_session(&state, jar, &me.id, version);
     audit(&state.db, "PASSWORD_CHANGED", &me, Some((&me.id, &me.name)), None).await;
+    // The alert email is best effort: a mail outage must not turn a finished change into an error.
+    let email: String = sqlx::query_scalar(r#"select email from "User" where id = $1"#).bind(&me.id).fetch_one(&state.db).await?;
+    crate::mail_alerts::password_changed(&state.db, email, me.role == "CLIENT");
     Ok((jar, Json(json!({ "ok": "Password changed. Other devices have been signed out." }))).into_response())
 }
 
 /// logoutEverywhere(): every session ends, this one included.
-pub async fn sign_out_everywhere(State(state): State<Shared>, me: Me, jar: CookieJar) -> Result<Response, ApiError> {
+pub async fn sign_out_everywhere(State(state): State<Shared>, crate::auth::MeSetup(me, _): crate::auth::MeSetup, jar: CookieJar) -> Result<Response, ApiError> {
     sqlx::query(r#"update "User" set "sessionVersion" = "sessionVersion" + 1 where id = $1"#).bind(&me.id).execute(&state.db).await?;
     sqlx::query(r#"delete from "DevicePushToken" where "userId" = $1"#).bind(&me.id).execute(&state.db).await.ok();
     audit(&state.db, "SIGN_OUT_EVERYWHERE", &me, Some((&me.id, &me.name)), None).await;

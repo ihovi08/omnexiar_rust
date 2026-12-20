@@ -36,7 +36,7 @@ pub(crate) const ASSISTANT_MODELS: [&str; 2] = ["claude-opus-5-5", "claude-sonne
 
 /// Whether a key is saved here (IntegrationSecret metadata only — the encrypted value is never read) or in the
 /// server's environment.
-async fn key_present(db: &sqlx::PgPool, name: &str) -> Result<bool, ApiError> {
+pub(crate) async fn key_present(db: &sqlx::PgPool, name: &str) -> Result<bool, ApiError> {
     let saved: Option<String> = sqlx::query_scalar(r#"select name from "IntegrationSecret" where name = $1"#).bind(name).fetch_optional(db).await?;
     Ok(saved.is_some() || std::env::var(name).map(|v| !v.trim().is_empty()).unwrap_or(false))
 }
@@ -59,7 +59,7 @@ async fn sso(db: &sqlx::PgPool) -> Result<Option<(String, Vec<String>)>, ApiErro
     let domains = plain_value(db, "SSO_DOMAINS").await?.unwrap_or_default().split(',').map(|d| d.trim().to_lowercase()).filter(|d| !d.is_empty()).collect();
     Ok(Some((name, domains)))
 }
-async fn assistant_switch(db: &sqlx::PgPool) -> Result<(bool, String), ApiError> {
+pub(crate) async fn assistant_switch(db: &sqlx::PgPool) -> Result<(bool, String), ApiError> {
     let v = read_setting(db, "assistant").await?;
     let on = v.as_ref().and_then(|v| v["on"].as_bool());
     let model = v.as_ref().and_then(|v| v["model"].as_str()).filter(|m| ASSISTANT_MODELS.contains(m)).unwrap_or("claude-opus-5-5");
@@ -84,7 +84,7 @@ pub async fn modules_page(State(state): State<Shared>, me: Me) -> ApiResult<Valu
         "modules": MODULES.iter().map(|m| json!({ "key": m.0, "label": m.1, "desc": m.2, "available": true, "on": on.get(m.0).and_then(|v| v.as_bool()).unwrap_or(true) })).collect::<Vec<_>>(),
         "emailConnected": key_present(db, "SMTP_URL").await?,
         "sso": sso.map(|(name, domains)| json!({ "name": name, "domains": domains })),
-        "wise": if wise { json!({ "state": "error", "reason": "Wise isn’t connected in this version." }) } else { json!({ "state": "off" }) },
+        "wise": if wise { crate::wise_api::status(db, false).await } else { json!({ "state": "off" }) }, // === wise ===
         "slack": slack.filter(|s| s["hint"].is_string()).map(|s| json!({ "hint": s["hint"], "events": s["events"], "connectedAt": s["connectedAt"], "connectedBy": s["connectedBy"] })),
         "slackEvents": SLACK_EVENTS.iter().map(|e| json!({ "key": e.0, "label": e.1 })).collect::<Vec<_>>(),
         "calendar": { "on": calendar_on(db).await?, "feeds": feeds },
@@ -519,7 +519,7 @@ const TIME_RULES: [(&str, Kind, &str); 24] = [
 ];
 
 /// TimeRulesSchema.parse: every field optional with its default; anything out of range fails the whole object.
-fn parse_time_rules(v: &Value, strict: bool) -> Option<Map<String, Value>> {
+pub(crate) fn parse_time_rules(v: &Value, strict: bool) -> Option<Map<String, Value>> {
     let o = v.as_object()?;
     if strict && o.keys().any(|k| !TIME_RULES.iter().any(|r| r.0 == k)) { return None; }
     let mut out = Map::new();
@@ -544,7 +544,7 @@ fn parse_time_rules(v: &Value, strict: bool) -> Option<Map<String, Value>> {
 }
 fn same(a: &Value, b: &Value) -> bool { match (a.as_f64(), b.as_f64()) { (Some(x), Some(y)) => x == y, _ => a == b } }
 fn num(f: f64) -> Value { if f.fract() == 0.0 { json!(f as i64) } else { json!(f) } }
-async fn time_rules(db: &sqlx::PgPool) -> Result<Map<String, Value>, ApiError> {
+pub(crate) async fn time_rules(db: &sqlx::PgPool) -> Result<Map<String, Value>, ApiError> {
     let d = parse_time_rules(&json!({}), false).unwrap_or_default();
     Ok(read_setting(db, "timeRules").await?.and_then(|v| parse_time_rules(&v, false)).unwrap_or(d))
 }

@@ -214,7 +214,8 @@ fn detail(d: &Value, reload: Callback<()>) -> AnyView {
                     })}
                     <div class="flex flex-col min-w-0 sm:col-span-2">
                         <dt class="text-xs text-muted">"Bank details (Wise)"</dt>
-                        <dd class="flex flex-wrap items-center gap-x-4 gap-y-2"><span>{s(&x, "bank")}</span></dd>
+                        <dd class="flex flex-wrap items-center gap-x-4 gap-y-2"><span>{s(&x, "bank")}</span>
+                            <crate::wise_ui::BankDetailsButton payee="subcontractor" target=s(&x, "id") has=b(&x["wise"], "has") wise=b(&x["wise"], "ready") currency=s(&x["wise"], "currency") done=reload /></dd>
                     </div>
                 </dl>
             </section>

@@ -157,7 +157,7 @@ fn Payroll(d: Value, reload: Callback<()>) -> impl IntoView {
                 </tfoot>
             </table>
         </div>
-        {(!d["payments"].is_null()).then(|| view! { <Payments v=d["payments"].clone() today=s(&d, "today") reload=reload /> })}
+        {(!d["payments"].is_null()).then(|| view! { <Payments v=d["payments"].clone() today=s(&d, "today") period=s(&p, "start") label=label.clone() reload=reload /> })}
         <p class="rounded-lg bg-brand-subtle px-4 py-3 text-xs leading-[1.5] text-muted flex items-center gap-2">
             <Svg html=ui::lucide(lucide::LOCK, "size-4 text-brand-text shrink-0") /><span class="max-w-[499px]">"Close the period once every timesheet is approved. A new hourly rate applies from the start of the pay period you choose."</span>
         </p>
@@ -237,15 +237,25 @@ fn RateDialog(r: Value, currency: String, close: Callback<()>, reload: Callback<
 
 /// PayrollPayments: each person's frozen amount in a closed period.
 #[component]
-fn Payments(v: Value, today: String, reload: Callback<()>) -> impl IntoView {
+fn Payments(v: Value, today: String, period: String, label: String, reload: Callback<()>) -> impl IntoView {
     let paying = RwSignal::new(None::<Value>);
+    // === wise === Pay with Wise, Pay everyone with Wise and bank details (PayrollPayments, StaffPayActions).
+    let wise_ready = b(&v, "wiseReady");
+    let wise_paying = RwSignal::new(None::<Value>);
+    let busy = RwSignal::new(false);
+    let done = Callback::new(move |_: Value| reload.run(()));
+    let everyone = v["payEveryone"].clone();
     view! {
         <section class="card p-6 max-md:p-4 flex flex-col gap-4 min-w-0" aria-labelledby="pp-title">
             <div class="flex flex-wrap items-start gap-3">
                 <div class="flex-1 min-w-[220px] flex flex-col gap-1">
                     <h2 id="pp-title" class="text-base leading-[1.4] font-semibold">{s(&v, "title")}</h2>
-                    <p class="text-xs leading-[1.5] text-muted">"This pay period is approved and closed, so its amounts are final. Paying with Wise isn’t set up in this version: pay each person another way, then record the payment here."</p>
+                    <p class="text-xs leading-[1.5] text-muted">{if wise_ready { "This pay period is approved and closed, so its amounts are final. Pay each person with Wise to the bank details they added, or record a payment you made another way." }
+                        else { "This pay period is approved and closed, so its amounts are final. Paying with Wise isn’t set up in this version: pay each person another way, then record the payment here." }}</p>
                 </div>
+                {wise_ready.then(|| view! {
+                    <crate::wise_ui::PayEveryoneButton period=period.clone() label=label.clone() count=everyone["count"].as_i64().unwrap_or(0) total_text=s(&everyone, "totalText") done=reload />
+                })}
             </div>
             <ul class="flex flex-col">
                 {arr(&v, "rows").into_iter().map(|r| {
@@ -258,6 +268,9 @@ fn Payments(v: Value, today: String, reload: Callback<()>) -> impl IntoView {
                                 <span class="min-w-0">
                                     <span class="block text-sm font-semibold leading-[1.5] truncate">{s(&r, "name")}</span>
                                     <span class="block text-xs leading-[1.5] text-muted break-words">{s(&r, "bank")}</span>
+                                    {(!b(&r["wise"], "hasBank")).then(|| view! {
+                                        <crate::wise_ui::BankDetailsButton payee="staff" target=s(&r, "userId") has=false wise=wise_ready currency=s(&r, "currency") done=reload />
+                                    })}
                                 </span>
                             </span>
                             <span class="flex flex-col items-end gap-1 min-w-[120px] max-md:items-start">
@@ -268,17 +281,33 @@ fn Payments(v: Value, today: String, reload: Callback<()>) -> impl IntoView {
                             <div class="basis-full flex flex-col gap-2">
                                 {r["error"].as_str().map(|x| view! { <p class="text-xs leading-[1.5] text-delayed">{x.to_string()}</p> })}
                                 {arr(&r, "payouts").into_iter().map(|x| view! { <p class="text-xs leading-[1.5] text-muted">{x.as_str().unwrap_or_default().to_string()}</p> }).collect_view()}
-                                {b(&r, "canPay").then(|| view! {
-                                    <div class="flex flex-wrap gap-2 max-md:flex-col">
-                                        <button type="button" class=format!("btn-primary btn-sm {PHONE_BTN}") on:click=move |_| paying.set(Some(r2.clone()))>"Record payment"</button>
-                                    </div>
-                                })}
+                                {
+                                    let w = r["wise"].clone();
+                                    let pend = w["pending"].clone();
+                                    let wise_btn = b(&w, "canWise") && b(&w, "hasBank");
+                                    let r3 = r2.clone();
+                                    let refresh = format!("/api/payouts/{}/refresh", s(&pend, "id"));
+                                    if !pend.is_null() && !matches!(s(&r, "stateLabel").as_str(), "Paid") {
+                                        Some(view! { <div class="flex flex-wrap gap-2 max-md:flex-col">{crate::wise_ui::pending_buttons(&pend, "Approve in Wise", refresh, busy, done)}</div> }.into_any())
+                                    } else {
+                                        b(&r, "canPay").then(|| view! {
+                                            <div class="flex flex-wrap gap-2 max-md:flex-col">
+                                                {wise_btn.then(|| view! { <button type="button" class=format!("btn-primary btn-sm {PHONE_BTN}") on:click=move |_| wise_paying.set(Some(r3.clone()))>"Pay with Wise"</button> })}
+                                                <button type="button" class=format!("{} btn-sm {PHONE_BTN}", if wise_btn { "btn-secondary" } else { "btn-primary" }) on:click=move |_| paying.set(Some(r2.clone()))>"Record payment"</button>
+                                            </div>
+                                        }.into_any())
+                                    }
+                                }
                             </div>
                         </li>
                     }
                 }).collect_view()}
             </ul>
         </section>
+        {move || wise_paying.get().map(|r| view! {
+            <crate::wise_ui::WiseDialog title=format!("Pay {} with Wise", s(&r, "name")) due_text=s(&r, "dueText") path=format!("/api/payroll/lines/{}/wise", s(&r, "lineId"))
+                approve=None close=Callback::new(move |_| wise_paying.set(None)) done=reload />
+        })}
         {move || paying.get().map(|r| view! {
             <RecordDialog title=format!("Record payment · {}", s(&r, "name")) description=format!("{} still due. Use this when you paid outside Omnexiar (bank transfer, payroll provider…).", s(&r, "dueText"))
                 id_prefix="sp" p=r.clone() path=format!("/api/payroll/lines/{}/payments", s(&r, "lineId")) approve=None close=Callback::new(move |_| paying.set(None)) done=reload />

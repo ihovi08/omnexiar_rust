@@ -524,12 +524,16 @@ struct MembersData {
 struct Person {
     id: String,
     name: String,
+    #[serde(default)]
+    photo: Option<String>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Member {
     user_id: String,
     name: String,
+    #[serde(default)]
+    photo: Option<String>,
     email: String,
     role: String,
 }
@@ -582,7 +586,7 @@ fn MembersModal(board_id: String, refresh: Callback<()>, back: Callback<()>, ask
                             <ul class="divide-y divide-line border-y border-line" aria-label="Board members">
                                 {d.owner.clone().map(|o| view! {
                                     <li class="flex items-center gap-3 py-2 min-h-11">
-                                        <Avatar name=o.name.clone() size=24 />
+                                        <Avatar name=o.name.clone() size=24 photo=o.photo.clone() />
                                         <span class="flex-1 min-w-0 text-sm truncate">{o.name.clone()}</span><span class="text-xs text-muted">"Owner"</span>
                                     </li>
                                 })}
@@ -594,7 +598,7 @@ fn MembersModal(board_id: String, refresh: Callback<()>, back: Callback<()>, ask
                                     let current = m.role.clone();
                                     view! {
                                         <li class="flex items-center gap-3 py-2 min-h-11">
-                                            <Avatar name=m.name.clone() size=24 />
+                                            <Avatar name=m.name.clone() size=24 photo=m.photo.clone() />
                                             <span class="flex-1 min-w-0"><span class="block text-sm truncate">{m.name.clone()}</span><span class="block text-xs text-muted truncate">{m.email.clone()}</span></span>
                                             {if d.can_manage {
                                                 view! {

@@ -197,12 +197,19 @@ pub async fn wise_page(State(state): State<Shared>, me: Me) -> ApiResult<Value> 
     let since = util::now() - chrono::Duration::days(30);
     let matched30: i64 = sqlx::query_scalar(r#"select count(*) from "WisePayment" where status in ('MATCHED', 'ASSIGNED') and "receivedAt" > $1"#).bind(since).fetch_one(db).await.unwrap_or(0);
     let to_check: i64 = sqlx::query_scalar(r#"select count(*) from "WisePayment" where status = 'UNMATCHED'"#).fetch_one(db).await.unwrap_or(0);
-    let app = util::app_url();
+    // === wise === live connection, matching status, payments to check and the transfer webhook row.
+    let extra = crate::wise_matching::settings_extra(db).await?;
+    let mut matching = extra["matching"].clone();
+    matching["autoMatch"] = wise["autoMatch"].clone();
+    matching["matched30"] = json!(matched30);
+    matching["toCheck"] = json!(to_check);
     Ok(Json(json!({
         "settings": wise,
-        "status": if token { json!({ "state": "error", "reason": "Wise isn’t connected in this version." }) } else { json!({ "state": "off" }) },
+        "status": if token { extra["status"].clone() } else { json!({ "state": "off" }) },
         "token": token,
-        "matching": { "token": token, "autoMatch": wise["autoMatch"], "webhookUrl": if app.starts_with("https://") && !app[8..].contains(['/', ':']) { json!(format!("{app}/api/wise/webhook")) } else { Value::Null }, "matched30": matched30, "toCheck": to_check },
+        "matching": matching,
+        "toCheckRows": extra["toCheck"],
+        "transferHook": extra["transferHook"],
         "payments": paid.into_iter().map(|p| json!({ "id": p.0, "number": p.1, "totalCents": p.2, "currency": p.3, "paidAt": iso_opt(p.4), "via": p.5, "client": p.6 })).collect::<Vec<_>>(),
     })))
 }

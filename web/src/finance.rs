@@ -1,7 +1,7 @@
 //! Finance, part 1 (src/app/(app)/finance/page.tsx; components/finance/InvoicesTab.tsx, FinanceClient.tsx). Figma 06 ·
 //! Finance — Invoices (2072:4730) and overdue · record payment (2365:15569). The server sends display-ready text; the
 //! invoice editor is in finance_editor.rs. Profit, Payroll, Budgets, Bills and Expense claims come in later parts.
-//! Email isn't in the Rust build: reminders can't be sent from here and invoices are sent by hand.
+//! "Send reminder" emails the client now (POST /api/invoices/{id}/remind, email_invoices.rs on the server).
 use crate::{api, contracts::editor::client_picker, finance_math as fm, projects::Modal, ui::{self, fill, lucide, Confirm, Svg}};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -197,6 +197,7 @@ fn InvoicesTab(d: Value, options: Value, reload: Callback<()>, new_open: RwSigna
                 </article>
             }).collect_view()}
         </div>
+        <crate::wise_ui::InvoicesCheckList reload=reload /> // === wise ===
         {if b(&d, "empty") {
             view! {
                 <section class="card px-6 pt-5 pb-6 flex flex-col gap-3">
@@ -377,6 +378,18 @@ fn InvoicePanel(p: Value, reload: Callback<()>) -> impl IntoView {
                 });
             });
             let can_void = b(&p, "canVoid");
+            let id4 = id.clone();
+            let remind = Callback::new(move |_: ()| {
+                let id = id4.clone();
+                pending.set(true);
+                spawn_local(async move {
+                    if let Some(r) = call(t, format!("/api/invoices/{id}/remind"), json!({})).await {
+                        t.success(s(&r, "ok"));
+                        reload.run(());
+                    }
+                    pending.try_set(false);
+                });
+            });
             let pdf2 = pdf.clone();
             let more_label = format!("More actions for {number}");
             view! {
@@ -406,7 +419,8 @@ fn InvoicePanel(p: Value, reload: Callback<()>) -> impl IntoView {
                 {history(&p)}
                 <p class="text-xs leading-[1.5] text-faint">{s(&p, "clientNote")}</p>
                 <div class="flex flex-wrap items-center gap-2">
-                    <button type="button" class="btn-secondary btn-sm" disabled=true title="Email isn’t set up in this version yet — remind the client yourself">"Send reminder"</button>
+                    <button type="button" class="btn-secondary btn-sm" disabled=move || pending.get() || !has_email
+                        title=(!has_email).then_some("Add a billing email for this client first") on:click=move |_| remind.run(())>"Send reminder"</button>
                     <button type="button" class="btn-primary btn-sm" disabled=move || pending.get() on:click=move |_| dlg.set(Dlg::Pay)>"Record payment"</button>
                     {more_menu(more_label, "w-[230px]", true, move |close| view! {
                         <a role="menuitem" class=MENU_ITEM href=pdf2.clone() target="_blank" rel="noopener external" on:click=move |_| close.run(())>"Preview PDF"</a>

@@ -280,6 +280,7 @@ fn Editor(d: Value, reload: Callback<()>, open_send: bool) -> impl IntoView {
         move || send_open.get().then(|| {
             let nav = nav.clone();
             let number = number.clone();
+            let nav_email = nav.clone();
             let mark = Callback::new(move |to: String| {
                 let nav = nav.clone();
                 pending.set(true);
@@ -295,8 +296,23 @@ fn Editor(d: Value, reload: Callback<()>, open_send: bool) -> impl IntoView {
                     pending.try_set(false);
                 });
             });
+            let email = Callback::new(move |(to, attach, reminders): (String, bool, bool)| {
+                let nav = nav_email.clone();
+                pending.set(true);
+                spawn_local(async move {
+                    if !dirty.get_untracked() || save(true).await {
+                        let id = id_sv.get_value();
+                        if let Some(r) = call(t, format!("/api/invoices/{id}/email"), json!({ "to": to, "attachPdf": attach, "reminders": reminders, "autoMarkPaid": false })).await {
+                            t.success(s(&r, "ok"));
+                            send_open.set(false);
+                            nav(&format!("/finance?inv={id}"), Default::default());
+                        }
+                    }
+                    pending.try_set(false);
+                });
+            });
             view! { <SendDialog inv=inv.clone() client=client.clone() payment=payment.clone() number=number cur=cur.clone() total=Signal::derive({ let m5 = m5.clone(); move || m5(totals.get().total_cents) })
-                wise_links=wise_links pending=pending close=Callback::new(move |_| send_open.set(false)) download=download mark=mark /> }
+                wise_links=wise_links pending=pending close=Callback::new(move |_| send_open.set(false)) download=download mark=mark email=email /> }
         })
     };
     let nav3 = navigate.clone();
@@ -631,11 +647,12 @@ fn VatPicker(rates: Vec<fm::VatRate>, value: String, disabled: bool, label: Stri
     }
 }
 
-/// Figma "Invoice — Send via Wise" (2087:6743). Email isn't in this version, so "I'll send it myself" is the way: download
-/// the PDF, send it, then mark the invoice as sent. Cancelling changes nothing.
+/// Figma "Invoice — Send via Wise" (2087:6743). With email set up (GET /api/mail/status) the trading name emails the
+/// PDF (POST /api/invoices/{id}/email); otherwise "I'll send it myself": download the PDF, send it, then mark it sent.
+/// Cancelling changes nothing.
 #[component]
 fn SendDialog(inv: Value, client: Value, payment: Value, number: String, cur: String, total: Signal<String>, wise_links: bool, pending: RwSignal<bool>,
-    close: Callback<()>, download: Callback<()>, mark: Callback<String>) -> impl IntoView {
+    close: Callback<()>, download: Callback<()>, mark: Callback<String>, email: Callback<(String, bool, bool)>) -> impl IntoView {
     let start_to = match client["billingEmail"].as_str() {
         Some(e) => format!("{} <{e}>", client["billingContact"].as_str().unwrap_or(&s(&client, "name"))),
         None => s(&inv, "billingContact"),
@@ -645,26 +662,44 @@ fn SendDialog(inv: Value, client: Value, payment: Value, number: String, cur: St
     let confirm = RwSignal::new(false);
     let sendable = move || to.with(|x| x.trim().chars().count() >= 3);
     let n2 = number.clone();
-    let sw = |label: &'static str, note: &'static str| view! {
+    // None until the server answers; then whether email can go out.
+    let ready = RwSignal::new(None::<bool>);
+    let by_email = RwSignal::new(false);
+    let attach = RwSignal::new(true);
+    let reminders = RwSignal::new(true);
+    spawn_local(async move {
+        let ok = api::get::<Value>("/api/mail/status").await.map(|v| v["ready"].as_bool() == Some(true)).unwrap_or(false);
+        ready.try_set(Some(ok));
+        by_email.try_set(ok);
+    });
+    let mail_ok = move || ready.get() == Some(true);
+    let has_address = move || to.with(|x| x.contains('@'));
+    let off = |label: &'static str, note: &'static str| view! {
         <div class="flex items-center gap-3 min-h-11 py-1.5 text-xs"><span class="flex-1 leading-[1.5]">{label}<span class="block text-muted">{note}</span></span>{toggle(false, label.to_string(), true, |_| {})}</div>
     };
+    let sw = move |label: &'static str, on: RwSignal<bool>| view! {
+        <div class="flex items-center gap-3 min-h-11 py-1.5 text-xs"><span class="flex-1 leading-[1.5]">{label}</span>{move || toggle(on.get(), label.to_string(), false, move |v| on.set(v))}</div>
+    };
+    let pick = move |email_on: bool| move |_| by_email.set(email_on);
+    let card = |on: bool| if on { "rounded-xl border p-4 flex gap-3 border-selected bg-brand-subtle cursor-pointer" } else { "rounded-xl border p-4 flex gap-3 border-line bg-surface-2 cursor-pointer" };
     view! {
         <Modal title=Signal::derive(move || format!("Send {n2} · {}", total.get())) size="560" close=close>
             <div class="flex flex-col gap-4">
                 <div><label class="label" for="send-to">"To"</label>
-                    <input id="send-to" class="input" maxlength="160" prop:value=to on:input=move |e| to.set(event_target_value(&e)) /></div>
+                    <input id="send-to" class="input" maxlength="160" prop:value=to on:input=move |e| to.set(event_target_value(&e)) />
+                    {move || (by_email.get() && !has_address()).then(|| view! { <p class="text-xs leading-[1.5] text-muted mt-1">"Add an email address, like Elena Ruiz <finance@client.com>."</p> })}</div>
                 <fieldset class="flex flex-col gap-2">
                     <legend class="eyebrow mb-2">"How to send"</legend>
-                    <label class="rounded-xl border p-4 flex gap-3 border-line bg-surface-2 opacity-60 cursor-not-allowed">
-                        <input type="radio" name="how" class="mt-1 size-4 accent-[#1268dc]" disabled=true />
+                    <label class=move || if mail_ok() { card(by_email.get()) } else { "rounded-xl border p-4 flex gap-3 border-line bg-surface-2 opacity-60 cursor-not-allowed" }>
+                        <input type="radio" name="how" class="mt-1 size-4 accent-[#1268dc]" disabled=move || !mail_ok() prop:checked=move || by_email.get() on:change=pick(true) />
                         <span class="flex-1">
                             <span class="flex flex-wrap items-center gap-2 text-sm leading-[1.5] font-semibold">{if wise_links { "Email with a Wise payment link" } else { "Email the invoice" }}<span class="tag-progress font-medium">"Recommended"</span></span>
                             <span class="block text-xs leading-[1.5] text-muted">{format!("Your trading name emails the PDF{}. Paid into your {cur} account.", if wise_links { " with a secure link to pay by bank transfer, card or Wise" } else { " with your bank details" })}</span>
-                            <span class="block text-xs leading-[1.5] text-warning mt-1">"Email isn’t set up in this version yet. Send it yourself for now."</span>
+                            {move || (ready.get() == Some(false)).then(|| view! { <span class="block text-xs leading-[1.5] text-warning mt-1">"Email isn’t set up yet (Settings → Integrations & API keys). Send it yourself for now."</span> })}
                         </span>
                     </label>
-                    <label class="rounded-xl border p-4 flex gap-3 border-selected bg-brand-subtle cursor-pointer">
-                        <input type="radio" name="how" class="mt-1 size-4 accent-[#1268dc]" checked=true />
+                    <label class=move || card(!by_email.get())>
+                        <input type="radio" name="how" class="mt-1 size-4 accent-[#1268dc]" prop:checked=move || !by_email.get() on:change=pick(false) />
                         <span class="flex-1">
                             <span class="flex flex-wrap items-center gap-2 text-sm leading-[1.5] font-semibold">"I’ll send it myself"</span>
                             <span class="block text-xs leading-[1.5] text-muted">{format!("Download the PDF and mark the invoice as sent. Bank details{} on the PDF.", if wise_links { " and the Wise link are" } else { " are" })}</span>
@@ -677,13 +712,26 @@ fn SendDialog(inv: Value, client: Value, payment: Value, number: String, cur: St
                         <p class="text-xs leading-[1.5] text-muted">{format!("{} · reference {number}", s(&payment, "bank"))}</p></div>
                 </div>
                 <div class="flex flex-col">
-                    {sw("Mark as paid when the payment arrives", "Connect Wise first (Settings → Wise payments). Until then, record the payment when it arrives.")}
-                    {sw("Send reminders 3 days before and after the due date", "Set up email first (Settings → Integrations & API keys).")}
+                    {move || by_email.get().then(|| sw("Attach PDF with VAT breakdown", attach))}
+                    {off("Mark as paid when the payment arrives", "Connect Wise first (Settings → Wise payments). Until then, record the payment when it arrives.")}
+                    {move || if by_email.get() { sw("Send reminders 3 days before and after the due date", reminders).into_any() }
+                        else if mail_ok() { off("Send reminders 3 days before and after the due date", "Reminders go by email — choose “Email the invoice”.").into_any() }
+                        else { off("Send reminders 3 days before and after the due date", "Set up email first (Settings → Integrations & API keys).").into_any() }}
                 </div>
                 <div class="flex flex-wrap items-center justify-end gap-3">
                     <button type="button" class="btn-ghost btn-sm" on:click=move |_| close.run(())>"Cancel"</button>
-                    <button type="button" class="btn-secondary btn-sm" disabled=move || pending.get() on:click=move |_| download.run(())>"Download PDF"</button>
-                    <button type="button" class="btn-primary btn-sm" disabled=move || pending.get() || !sendable() on:click=move |_| confirm.set(true)>"Mark as sent"</button>
+                    {move || if by_email.get() {
+                        view! {
+                            <button type="button" class="btn-primary btn-sm" disabled=move || pending.get() || !has_address()
+                                on:click=move |_| email.run((to.get_untracked().trim().to_string(), attach.get_untracked(), reminders.get_untracked()))>
+                                {move || if pending.get() { "Sending…" } else { "Send invoice" }}</button>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <button type="button" class="btn-secondary btn-sm" disabled=move || pending.get() on:click=move |_| download.run(())>"Download PDF"</button>
+                            <button type="button" class="btn-primary btn-sm" disabled=move || pending.get() || !sendable() on:click=move |_| confirm.set(true)>"Mark as sent"</button>
+                        }.into_any()
+                    }}
                 </div>
             </div>
         </Modal>

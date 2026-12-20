@@ -17,10 +17,10 @@ use serde_json::json;
 use sha2::Sha256;
 use std::{collections::HashMap, sync::Mutex, sync::OnceLock, time::Instant};
 
-const COOKIE: &str = "omx_session";
+pub(crate) const COOKIE: &str = "omx_session";
 const SESSION_DAYS: i64 = 7;
-const MAX_FAILED: u32 = 5;
-const LOCK_MINUTES: i64 = 15;
+pub(crate) const MAX_FAILED: u32 = 5;
+pub(crate) const LOCK_MINUTES: i64 = 15;
 const LOGIN_FLOOR_MS: u64 = 700;
 
 // ---------- session cookie: base64(uid.version.expiry.2fa) + "." + base64(hmac) ----------
@@ -32,7 +32,7 @@ fn sign(secret: &[u8], payload: &str) -> String {
     B64.encode(mac.finalize().into_bytes())
 }
 
-fn make_token(secret: &[u8], uid: &str, version: i32, two_factor: bool) -> String {
+pub(crate) fn make_token(secret: &[u8], uid: &str, version: i32, two_factor: bool) -> String {
     let exp = Utc::now().timestamp() + SESSION_DAYS * 86_400;
     let payload = B64.encode(format!("{uid}.{version}.{exp}.{}", u8::from(two_factor)));
     let sig = sign(secret, &payload);
@@ -83,19 +83,37 @@ impl Me {
 
 fn signed_out() -> ApiError { ApiError(StatusCode::UNAUTHORIZED, "Sign in to continue.".into()) }
 
+/// requireUser(): someone whose role requires two-factor and who hasn't set it up yet can only reach the setup itself
+/// (see `MeSetup`); everything else answers 403 and the web app opens /settings?enforce=2fa (lib/auth.ts).
+pub const MFA_SETUP_FIRST: &str = "Set up two-factor authentication first";
+
 impl FromRequestParts<Shared> for Me {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, state: &Shared) -> Result<Self, ApiError> {
-        me_from(&parts.headers, state).await
+        let (me, setup_required) = me_from(&parts.headers, state).await?;
+        if setup_required { return Err(ApiError(StatusCode::FORBIDDEN, MFA_SETUP_FIRST.into())); }
+        Ok(me)
+    }
+}
+
+/// requireUser({ allowMfaSetup: true }): the signed-in staff user even while their required two-factor setup is
+/// pending (`.1` is true then). Only for Account & security, the two-factor setup and signing out.
+pub struct MeSetup(pub Me, pub bool);
+impl FromRequestParts<Shared> for MeSetup {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut Parts, state: &Shared) -> Result<Self, ApiError> {
+        let (me, setup_required) = me_from(&parts.headers, state).await?;
+        Ok(MeSetup(me, setup_required))
     }
 }
 
 /// The signed-in workspace user on a page anyone can open (the signing page), or None.
 pub async fn optional_me(headers: &axum::http::HeaderMap, state: &Shared) -> Option<Me> {
-    me_from(headers, state).await.ok()
+    me_from(headers, state).await.ok().map(|(m, _)| m)
 }
 
-async fn me_from(headers: &axum::http::HeaderMap, state: &Shared) -> Result<Me, ApiError> {
+/// The staff user and whether their role still needs its two-factor setup (mfaSetupRequired in lib/auth.ts).
+pub(crate) async fn me_from(headers: &axum::http::HeaderMap, state: &Shared) -> Result<(Me, bool), ApiError> {
     {
         let jar = CookieJar::from_headers(headers);
         let token = jar.get(COOKIE).ok_or_else(signed_out)?;
@@ -109,7 +127,10 @@ async fn me_from(headers: &axum::http::HeaderMap, state: &Shared) -> Result<Me, 
         match row {
             // A changed sessionVersion (password reset, "sign out everywhere") ends this session too.
             // Two-factor accounts only with a session that passed the code step.
-            Some((id, name, role, title, true, v, totp)) if v == version && role != "CLIENT" && (totp.is_none() || two_factor) => Ok(Me { id, name, role, title }),
+            Some((id, name, role, title, true, v, totp)) if v == version && role != "CLIENT" && (totp.is_none() || two_factor) => {
+                let setup_required = totp.is_none() && crate::settings_account::mfa_required(&role);
+                Ok((Me { id, name, role, title }, setup_required))
+            }
             _ => Err(signed_out()),
         }
     }
@@ -135,7 +156,7 @@ impl FromRequestParts<Shared> for ClientMe {
     }
 }
 
-async fn client_from(headers: &axum::http::HeaderMap, state: &Shared) -> Result<ClientMe, ApiError> {
+pub(crate) async fn client_from(headers: &axum::http::HeaderMap, state: &Shared) -> Result<ClientMe, ApiError> {
     let jar = CookieJar::from_headers(headers);
     let token = jar.get(COOKIE).ok_or_else(signed_out)?;
     let (uid, version, two_factor) = read_token(&state.secret, token.value()).ok_or_else(signed_out)?;
@@ -154,7 +175,7 @@ async fn client_from(headers: &axum::http::HeaderMap, state: &Shared) -> Result<
 
 /// GET /api/me — staff, or a client user (role CLIENT, with their organisation).
 pub async fn me(State(state): State<Shared>, headers: axum::http::HeaderMap) -> Result<Json<serde_json::Value>, ApiError> {
-    if let Ok(m) = me_from(&headers, &state).await {
+    if let Ok((m, setup_required)) = me_from(&headers, &state).await {
         // The menu needs these (lib/nav.ts navOrder): a contractor's Finance is their own invoices; Finance is for pay viewers.
         let subk: bool = sqlx::query_scalar(r#"select exists(select 1 from "Subcontractor" where "userId" = $1 and "endedAt" is null)"#)
             .bind(&m.id).fetch_one(&state.db).await.unwrap_or(false);
@@ -162,6 +183,7 @@ pub async fn me(State(state): State<Shared>, headers: axum::http::HeaderMap) -> 
         let mut v = serde_json::to_value(m).unwrap_or_default();
         v["subcontractor"] = json!(subk);
         v["seePay"] = json!(see_pay);
+        v["mfaSetupRequired"] = json!(setup_required);
         return Ok(Json(v));
     }
     let c = client_from(&headers, &state).await?;
@@ -175,12 +197,12 @@ pub async fn me(State(state): State<Shared>, headers: axum::http::HeaderMap) -> 
 pub struct LoginGuard(Mutex<HashMap<String, (u32, i64, Option<i64>)>>);
 
 impl LoginGuard {
-    fn locked_until(&self, email: &str) -> Option<i64> {
+    pub(crate) fn locked_until(&self, email: &str) -> Option<i64> {
         let m = self.0.lock().unwrap();
         m.get(email).and_then(|(_, _, until)| *until).filter(|u| *u > Utc::now().timestamp())
     }
     /// Counts a failure; returns (failures in the window, lock end if this one locked it).
-    fn fail(&self, email: &str) -> (u32, Option<i64>) {
+    pub(crate) fn fail(&self, email: &str) -> (u32, Option<i64>) {
         let now = Utc::now().timestamp();
         let mut m = self.0.lock().unwrap();
         let e = m.entry(email.to_string()).or_insert((0, now, None));
@@ -195,10 +217,10 @@ impl LoginGuard {
         }
         (e.0, None)
     }
-    fn clear(&self, email: &str) { self.0.lock().unwrap().remove(email); }
+    pub(crate) fn clear(&self, email: &str) { self.0.lock().unwrap().remove(email); }
 }
 
-fn dummy_hash() -> &'static str {
+pub(crate) fn dummy_hash() -> &'static str {
     static H: OnceLock<String> = OnceLock::new();
     H.get_or_init(|| bcrypt::hash(format!("timing-equaliser-{}", rand::random::<u64>()), 12).unwrap())
 }
@@ -209,7 +231,7 @@ pub struct LoginBody {
     password: String,
 }
 
-async fn workspace_clock(state: &Shared, unix: i64) -> String {
+pub(crate) async fn workspace_clock(state: &Shared, unix: i64) -> String {
     let tz: Option<(String,)> = sqlx::query_as(r#"select timezone from "Company" where id = 'company'"#)
         .fetch_optional(&state.db)
         .await
@@ -319,7 +341,7 @@ pub async fn login(State(state): State<Shared>, jar: CookieJar, Json(body): Json
 
 // ---------- second step: the code from the authenticator app, or a recovery code ----------
 
-const MFA_COOKIE: &str = "omx_mfa";
+pub(crate) const MFA_COOKIE: &str = "omx_mfa";
 const MFA_TICKET_SECS: i64 = 600;
 
 /// Ticket for the code step: base64("mfa.uid.version.expiry.jti") + "." + hmac, so it can't pass as a session token.
@@ -352,12 +374,12 @@ fn read_ticket(secret: &[u8], ticket: &str) -> Option<(String, i32, String)> {
 pub struct MfaGuard(Mutex<HashMap<String, Vec<i64>>>);
 
 impl MfaGuard {
-    fn count(&self, key: &str, window: i64) -> usize {
+    pub(crate) fn count(&self, key: &str, window: i64) -> usize {
         let now = Utc::now().timestamp();
         self.0.lock().unwrap().get(key).map(|v| v.iter().filter(|t| now - **t < window).count()).unwrap_or(0)
     }
     /// Records an attempt; Err(seconds to wait) when `max` were already made in the window.
-    fn hit(&self, key: &str, max: usize, window: i64) -> Result<(), i64> {
+    pub(crate) fn hit(&self, key: &str, max: usize, window: i64) -> Result<(), i64> {
         let now = Utc::now().timestamp();
         let mut m = self.0.lock().unwrap();
         m.retain(|_, v| v.last().is_some_and(|t| now - *t < 3600));
@@ -369,12 +391,12 @@ impl MfaGuard {
     }
 }
 
-fn mfa_keys() -> &'static crate::mfa::Keys {
+pub(crate) fn mfa_keys() -> &'static crate::mfa::Keys {
     static K: OnceLock<crate::mfa::Keys> = OnceLock::new();
     K.get_or_init(crate::mfa::Keys::from_env)
 }
 
-fn too_many(wait: i64) -> String {
+pub(crate) fn too_many(wait: i64) -> String {
     if wait < 90 { format!("Too many attempts. Try again in {wait} seconds.") } else { format!("Too many attempts. Try again in {} minutes.", (wait + 59) / 60) }
 }
 
@@ -437,12 +459,18 @@ pub async fn login_mfa(State(state): State<Shared>, jar: CookieJar, headers: axu
         .bind(&uid).bind(crate::util::now()).execute(&state.db).await;
     let how = if used_recovery { "password + recovery code" } else { "password + two-factor" };
     crate::shared::audit(&state.db, "SIGN_IN", "SECURITY", Some((&uid, &name)), Some((&uid, &name)), Some(how)).await;
+    if used_recovery {
+        let left: i64 = sqlx::query_scalar(r#"select count(*) from "RecoveryCode" where "userId" = $1 and "usedAt" is null"#).bind(&uid).fetch_one(&state.db).await.unwrap_or(0);
+        if let Some(to) = crate::mail_alerts::email_of(&state.db, &uid).await { crate::mail_alerts::recovery_code_used(&state.db, to, left); }
+    }
     let gone = Cookie::build((MFA_COOKIE, "")).path("/").max_age(time::Duration::seconds(0)).build();
     let jar = jar.add(gone).add(session_cookie(&state, make_token(&state.secret, &uid, ver, true), SESSION_DAYS));
     (jar, Json(json!({ "ok": true, "home": if role == "CLIENT" { "/dashboard" } else { "/projects" } }))).into_response()
 }
 
 pub async fn logout(State(state): State<Shared>, jar: CookieJar) -> impl IntoResponse {
+    // On the iPhone app, signing out also forgets this phone's push token (device-push.ts forgetThisDevice).
+    let jar = crate::live_api::forget_this_device(&state, jar).await;
     (jar.add(session_cookie(&state, String::new(), 0)), Json(json!({ "ok": true })))
 }
 
@@ -458,4 +486,34 @@ pub(crate) fn issue_two_factor_session(state: &Shared, jar: CookieJar, uid: &str
 }
 pub(crate) fn clear_session(state: &Shared, jar: CookieJar) -> CookieJar {
     jar.add(session_cookie(state, String::new(), 0))
+}
+
+// ---------- helpers for the other sign-in flows (register, single sign-on, client account: access_*.rs) ----------
+
+/// startSession(): a fresh session cookie; `two_factor` when this sign-in passed a code step.
+pub(crate) fn start_session(state: &Shared, jar: CookieJar, uid: &str, version: i32, two_factor: bool) -> CookieJar {
+    jar.add(session_cookie(state, make_token(&state.secret, uid, version, two_factor), SESSION_DAYS))
+}
+/// The 10-minute ticket for the code step (the same one the password step hands out).
+pub(crate) fn start_mfa_ticket(state: &Shared, jar: CookieJar, uid: &str, version: i32) -> CookieJar {
+    let ticket = make_ticket(&state.secret, uid, version);
+    jar.add(Cookie::build((MFA_COOKIE, ticket)).path("/").http_only(true).same_site(SameSite::Lax).secure(state.secure_cookie)
+        .max_age(time::Duration::seconds(MFA_TICKET_SECS)).build())
+}
+/// verifyMfaTicket(): a genuine, unexpired code-step ticket is waiting in this browser.
+pub(crate) fn mfa_ticket_valid(state: &Shared, jar: &CookieJar) -> bool {
+    jar.get(MFA_COOKIE).and_then(|c| read_ticket(&state.secret, c.value())).is_some()
+}
+pub(crate) fn clear_mfa_ticket(jar: CookieJar) -> CookieJar {
+    jar.add(Cookie::build((MFA_COOKIE, "")).path("/").max_age(time::Duration::seconds(0)).build())
+}
+/// Password reset on a two-factor account: the code step still applies, so a ticket instead of a session.
+pub(crate) fn issue_mfa_ticket(state: &Shared, jar: CookieJar, uid: &str, version: i32) -> CookieJar {
+    let cookie = Cookie::build((MFA_COOKIE, make_ticket(&state.secret, uid, version))).path("/").http_only(true).same_site(SameSite::Lax)
+        .secure(state.secure_cookie).max_age(time::Duration::seconds(MFA_TICKET_SECS)).build();
+    jar.add(cookie)
+}
+/// Password reset on an account without two-factor: a new session that hasn't passed a code step.
+pub(crate) fn issue_fresh_session(state: &Shared, jar: CookieJar, uid: &str, version: i32) -> CookieJar {
+    jar.add(session_cookie(state, make_token(&state.secret, uid, version, false), SESSION_DAYS))
 }

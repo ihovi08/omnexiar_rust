@@ -157,6 +157,7 @@ pub async fn page(State(state): State<Shared>, me: Me, Query(q): Query<TabQ>) ->
             })
         }
     };
+    let panel = crate::wise_payouts::with_claim(db, panel).await?; // === wise ===
     Ok(Json(json!({ "empty": false, "filter": filter.0, "tiles": tiles, "filters": filters, "rows": list, "panel": panel })))
 }
 
@@ -182,7 +183,9 @@ pub async fn approve(State(state): State<Shared>, me: Me, Path(id): Path<String>
     if n != 1 { return Err(bad(if c.status == "APPROVED" { "Already approved" } else { "Only claims waiting for approval can be approved" })); }
     let amt = fmt2(c.amount as i64, &c.currency);
     money_audit(db, "EXPENSE_APPROVED", &me, (&c.id, &label(&c)), &amt).await;
-    tell(db, std::slice::from_ref(&c.user_id), "EXPENSE_APPROVED", format!("Your expense “{}” is approved", c.title), format!("{amt} will be paid to you."), claim_href(&c.id), Some(&me.name), None).await;
+    let (title, body) = (format!("Your expense “{}” is approved", c.title), format!("{amt} will be paid to you."));
+    crate::mail_alerts::person(db, &c.user_id, &title, std::slice::from_ref(&body), &claim_href(&c.id)).await;
+    tell(db, std::slice::from_ref(&c.user_id), "EXPENSE_APPROVED", title, body, claim_href(&c.id), Some(&me.name), None).await;
     Ok(Json(json!({ "ok": "Claim approved." })))
 }
 
@@ -203,7 +206,9 @@ pub async fn reject(State(state): State<Shared>, me: Me, Path(id): Path<String>,
         where id = $1 and status in ('SUBMITTED', 'APPROVED')"#).bind(&c.id).bind(&why).bind(util::now()).bind(&me.id).execute(db).await?.rows_affected();
     if n != 1 { return Err(bad("Only claims waiting for approval or approved can be sent back")); }
     money_audit(db, "EXPENSE_REJECTED", &me, (&c.id, &label(&c)), &why.chars().take(200).collect::<String>()).await;
-    tell(db, std::slice::from_ref(&c.user_id), "EXPENSE_REJECTED", format!("Your expense “{}” was sent back", c.title), why, claim_href(&c.id), Some(&me.name), None).await;
+    let title = format!("Your expense “{}” was sent back", c.title);
+    crate::mail_alerts::person(db, &c.user_id, &title, std::slice::from_ref(&why), &claim_href(&c.id)).await;
+    tell(db, std::slice::from_ref(&c.user_id), "EXPENSE_REJECTED", title, why, claim_href(&c.id), Some(&me.name), None).await;
     Ok(Json(json!({ "ok": "Claim sent back." })))
 }
 
@@ -229,7 +234,9 @@ pub async fn record_payment(State(state): State<Shared>, me: Me, Path(id): Path<
             paid = true;
             let amt = fmt2(c.amount as i64, &c.currency);
             money_audit(db, "EXPENSE_PAID", &me, (&c.id, &label(&c)), &format!("{amt} paid in full")).await;
-            tell(db, std::slice::from_ref(&c.user_id), "EXPENSE_PAID", format!("Your expense “{}” is paid", c.title), amt, claim_href(&c.id), None, None).await;
+            let title = format!("Your expense “{}” is paid", c.title);
+            crate::mail_alerts::person(db, &c.user_id, &title, &[format!("{amt} has been paid to you.")], &claim_href(&c.id)).await;
+            tell(db, std::slice::from_ref(&c.user_id), "EXPENSE_PAID", title, amt, claim_href(&c.id), None, None).await;
         }
     }
     Ok(Json(json!({ "ok": if paid { "The claim is paid in full.".to_string() } else { format!("{} recorded · {} still due.", fmt2(amount, &c.currency), fmt2(p.due - amount, &c.currency)) } })))
@@ -251,6 +258,7 @@ pub async fn mine(State(state): State<Shared>, me: Me, Query(q): Query<MineQ>) -
     let home = home_currency(db).await?;
     let bank: Option<String> = sqlx::query_scalar(r#"select "bankSummary" from "PayeeAccount" where "userId" = $1"#).bind(&me.id).fetch_optional(db).await?;
     let contractor = sqlx::query_scalar::<_, String>(r#"select id from "Subcontractor" where "userId" = $1"#).bind(&me.id).fetch_optional(db).await?.is_some();
+    let wise = crate::wise_api::ready(db).await; // === wise ===
     let ids: Vec<String> = claims.iter().map(|c| c.id.clone()).collect();
     let payouts = payouts_of(db, "EXPENSE", &ids).await?;
     let pays = |c: &Claim| -> Vec<&PayoutRow> { payouts.iter().filter(|p| p.ref_id == c.id).collect() };
@@ -280,7 +288,8 @@ pub async fn mine(State(state): State<Shared>, me: Me, Query(q): Query<MineQ>) -
     });
     Ok(Json(json!({
         "contractor": contractor, "currency": home, "today": iso(today()),
-        "hasBank": bank.is_some(), "bank": bank.unwrap_or_else(|| "Wise isn’t connected, so approved claims are paid outside Omnexiar and recorded here.".into()),
+        "hasBank": bank.is_some(), "wise": wise, // === wise ===
+        "bank": bank.unwrap_or_else(|| if wise { "No bank details yet. Add them in Settings → Account → Pay so claims can be paid with Wise.".into() } else { "Wise isn’t connected, so approved claims are paid outside Omnexiar and recorded here.".into() }),
         "owed": (!owed.is_empty()).then(|| owed_total(&owed)),
         "boards": boards.iter().map(|b| json!({ "id": b.0, "name": b.1 })).collect::<Vec<_>>(),
         "claims": list, "panel": panel,
@@ -379,6 +388,10 @@ pub async fn submit(State(state): State<Shared>, me: Me, Path(id): Path<String>)
     money_audit(db, "EXPENSE_SUBMITTED", &me, (&c.id, &label(&c)), &format!("{amt} · {}{}", category_label(&c.category), if c.status == "REJECTED" { " · resubmitted" } else { "" })).await;
     let to = payers(db, Some(&me.id)).await?;
     tell(db, &to, "EXPENSE_SUBMITTED", format!("{} claimed {amt}", me.name), format!("{} · waiting for approval", c.title), payer_href(&c.id), Some(&me.name), Some(&me.id)).await;
+    for u in &to {
+        crate::mail_alerts::person(db, u, &format!("Expense claim from {} needs approval", me.name),
+            &[format!("{} claimed {amt} for “{}”. It’s waiting for your approval in Finance → Expenses.", me.name, c.title)], &payer_href(&c.id)).await;
+    }
     Ok(Json(json!({ "ok": "Sent for approval." })))
 }
 

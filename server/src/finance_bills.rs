@@ -156,6 +156,7 @@ pub async fn page(State(state): State<Shared>, me: Me, Query(q): Query<BillsQ>) 
             "tag": if bal[&i.id].1 > 0 && i.status == "APPROVED" { "Paying" } else { status_label(&i.status) }, "active": pick.is_some_and(|p| p.id == i.id) })
     }).collect();
     let panel = match pick { Some(p) => bill_panel(db, p, &subs[&p.sub_id], &pays).await?, None => Value::Null };
+    let panel = crate::wise_payouts::with_bill(db, panel).await?; // === wise ===
     Ok(Json(json!({ "empty": false, "filter": filter.0, "tiles": tiles, "filters": filters, "rows": list, "panel": panel })))
 }
 
@@ -220,8 +221,9 @@ pub async fn approve(State(state): State<Shared>, me: Me, Path(id): Path<String>
     if n != 1 { return Err(bad(if inv.status == "APPROVED" { "Already approved" } else { "Only invoices waiting for approval can be approved" })); }
     money_audit(db, "BILL_APPROVED", &me, (&inv.id, &tag(&inv)), &format!("{} · {}", sub.legal_name, fmt2(inv.total as i64, &inv.currency))).await;
     if let Some(u) = &sub.user_id {
-        tell(db, std::slice::from_ref(u), "SUBK_INVOICE_APPROVED", format!("Invoice {} is approved", inv.number), format!("{} will be paid.", fmt2(inv.total as i64, &inv.currency)),
-            format!("/my-invoices?inv={}", inv.id), Some(&me.name), None).await;
+        let (title, body, href) = (format!("Invoice {} is approved", inv.number), format!("{} will be paid.", fmt2(inv.total as i64, &inv.currency)), format!("/my-invoices?inv={}", inv.id));
+        tell(db, std::slice::from_ref(u), "SUBK_INVOICE_APPROVED", title.clone(), body.clone(), href.clone(), Some(&me.name), None).await;
+        crate::mail_alerts::subcontractor(db, &sub.id, &title, &body, &href).await;
     }
     Ok(Json(json!({ "ok": format!("{} approved.", inv.number) })))
 }
@@ -244,7 +246,9 @@ pub async fn reject(State(state): State<Shared>, me: Me, Path(id): Path<String>,
     if n != 1 { return Err(bad("Only invoices waiting for approval or approved can be sent back")); }
     money_audit(db, "BILL_REJECTED", &me, (&inv.id, &tag(&inv)), &why.chars().take(200).collect::<String>()).await;
     if let Some(u) = &sub.user_id {
-        tell(db, std::slice::from_ref(u), "SUBK_INVOICE_REJECTED", format!("Invoice {} was sent back", inv.number), why.clone(), format!("/my-invoices?inv={}", inv.id), Some(&me.name), None).await;
+        let (title, href) = (format!("Invoice {} was sent back", inv.number), format!("/my-invoices?inv={}", inv.id));
+        tell(db, std::slice::from_ref(u), "SUBK_INVOICE_REJECTED", title.clone(), why.clone(), href.clone(), Some(&me.name), None).await;
+        crate::mail_alerts::subcontractor(db, &sub.id, &title, &why, &href).await;
     }
     Ok(Json(json!({ "ok": format!("{} sent back to {}.", inv.number, sub.name) })))
 }
@@ -438,10 +442,12 @@ pub async fn mine(State(state): State<Shared>, me: Me, Query(q): Query<MyQ>) -> 
             "dates": ([("Sent", p.submitted_at), ("Approved", p.approved_at), ("Paid", p.paid_at)].iter().filter_map(|(k, t)| t.map(|t| [k.to_string(), dmy(t)])).collect::<Vec<_>>()),
         })
     });
+    let wise = crate::wise_api::ready(db).await; // === wise ===
     Ok(Json(json!({
         "hourly": hourly, "currency": cur, "contractLine": contract_line, "budget": used,
         "contractHref": contract.as_ref().map(|c| format!("/contracts/{}", c.0)),
-        "bank": s.bank.clone().unwrap_or_else(|| "Paid by bank transfer".into()),
+        "bank": s.bank.clone().unwrap_or_else(|| if wise { "No bank details yet".into() } else { "Paid by bank transfer".into() }),
+        "wise": wise, "hasBank": s.bank.is_some(), // === wise ===
         "disabled": disabled, "ready": ready, "waiting": waiting,
         "suggest": { "number": number, "tax": tax, "from": from, "to": to, "itemIds": due_ids },
         "items": open.iter().map(|i| json!({ "id": i.0, "title": i.1, "amount": money(i.2 as i64, &i.3, true), "cents": i.2, "due": i.4.map(|d| format!("Due {}", dmy(d))).unwrap_or_else(|| "On delivery".into()) })).collect::<Vec<_>>(),
@@ -606,6 +612,9 @@ pub async fn submit(State(state): State<Shared>, me: Me, Path(id): Path<String>)
     let to = payers(db, None).await?;
     tell(db, &to, "SUBK_INVOICE_SUBMITTED", format!("{} sent invoice {}", sub.legal_name, inv.number), format!("{amount} · waiting for approval"),
         format!("/finance?tab=bills&bill={}", inv.id), Some(&me.name), Some(&me.id)).await;
+    let others: Vec<String> = to.into_iter().filter(|u| *u != me.id).collect();
+    crate::mail_alerts::payers(db, &others, &format!("Invoice {} from {} needs approval", inv.number, sub.legal_name), &format!("{} sent invoice {}", sub.legal_name, inv.number),
+        &[format!("{amount} is waiting for your approval in Finance → Bills.")], &format!("/finance?tab=bills&bill={}", inv.id)).await;
     Ok(Json(json!({ "ok": format!("{} sent for approval.", inv.number) })))
 }
 
