@@ -73,7 +73,10 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, ApiErr> {
 pub async fn post<T: DeserializeOwned, B: Serialize>(path: &str, body: &B) -> Result<T, ApiErr> {
     let req = Request::post(path).json(body).map_err(|e| ApiErr::msg(&e.to_string()))?;
     let r = req.send().await.map_err(|_| ApiErr::msg("Can't reach the server"))?;
-    read(r, !path.starts_with("/api/auth/login")).await
+    let out = read(r, !path.starts_with("/api/auth/login")).await;
+    // A timer started or stopped anywhere (task drawer, Times, palette, board table): the header and phone bars re-read it.
+    if out.is_ok() && path.contains("/timer/") { crate::mobile_shell::timer_changed(); }
+    out
 }
 
 /// A file as the raw request body (not multipart), so the server can cap the size while reading it.

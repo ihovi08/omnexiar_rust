@@ -65,7 +65,7 @@ The workflow needs the repository secrets `DEPLOY_SSH_KEY` and `DEPLOY_KNOWN_HOS
 | Area | Status |
 | --- | --- |
 | Sign in / out (bcrypt, 5 wrong tries lock the email for 15 min, same copy) | done |
-| App header + main nav | done (no notifications, search, Ask, chat badge or resume-timer yet) |
+| App header + main nav | done (running timer + Resume in the header) |
 | Projects page (grid, list, sort, new project) and Portfolio | done |
 | Project page: board pills, add board, Kanban columns, add task, drag to move, add column, filter, My tasks | done |
 | Board access rules (admin/manager, members, viewers, archived) | done |

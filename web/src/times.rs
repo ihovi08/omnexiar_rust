@@ -434,6 +434,9 @@ fn TrackTab(day: Memo<Option<String>>) -> impl IntoView {
         });
     };
     let reload = Callback::new(move |_| load());
+    // A timer stopped or resumed from the header: the Track page follows.
+    let timer_ev = window_event_listener(leptos::ev::Custom::<web_sys::Event>::new("omx:timer"), move |_| load());
+    on_cleanup(move || timer_ev.remove());
     Effect::new(move |_| {
         day.with(|_| ());
         load();

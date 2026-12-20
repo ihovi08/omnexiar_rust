@@ -56,6 +56,7 @@ mod pages_shared;
 mod email_auth;
 // === mobile ===
 mod mobile_shell;
+mod header_timer;
 mod mobile_today;
 // === wise ===
 mod wise_ui;
@@ -322,6 +323,8 @@ fn Shell(children: Children) -> impl IntoView {
                     </div>
                 </div>
                 <div class="flex items-center gap-3 md:gap-3.5 shrink-0">
+                    // Running timer / Resume (RunningTimer.tsx); not for client users.
+                    {move || me.get().filter(|m| m.role != "CLIENT").map(|_| view! { <header_timer::HeaderTimer /> })}
                     // === api ===
                     {move || me.get().filter(|m| m.role != "CLIENT").map(|_| view! { <api_ask::AskPanel /> })}
                     // The search pill opens the palette (search_palette.rs); client users get no palette (AppHeader.tsx).
@@ -357,7 +360,7 @@ fn Shell(children: Children) -> impl IntoView {
                     </div>
                 </div>
             </header>
-            <nav aria-label="Main" class="h-14 shrink-0 bg-ink border-b border-line flex items-center gap-6 px-4 md:px-8">
+            <nav aria-label="Main" class="h-14 shrink-0 bg-ink-2 border-b border-line flex items-center gap-6 px-4 md:px-8">
                 <div class="relative h-full min-w-0">
                     <div class="flex items-center gap-1 h-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                         {move || nav_for(me.get().as_ref()).into_iter().map(|(label, href, icon)| {

@@ -69,8 +69,14 @@ pub async fn shell(State(state): State<Shared>, headers: HeaderMap) -> ApiResult
         ).bind(&me.id).fetch_one(&state.db).await?;
         n
     } else { 0 };
+    // The header's "Resume" button (app layout lastTask): the task of my most recently stopped timer.
+    let last: Option<(String, String)> = sqlx::query_as(
+        r#"select t.id, t.title from "TimeEntry" e join "Task" t on t.id = e."taskId"
+           where e."userId" = $1 and e."endedAt" is not null order by e."endedAt" desc limit 1"#,
+    ).bind(&me.id).fetch_optional(&state.db).await?;
     Ok(Json(json!({
         "running": running(&state, &me.id).await?,
+        "lastTask": last.map(|(id, title)| json!({ "id": id, "title": title })),
         "approvals": approvals_waiting(&state, &me).await?,
         "unread": unread,
         "counts": { "/contracts": to_sign, "/chat": chat },
