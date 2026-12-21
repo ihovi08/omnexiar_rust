@@ -4,6 +4,8 @@
 #   check    read-only status of the server, changes nothing (no build)
 #   deploy   installs the new release as a systemd service and rolls back to the previous one if it isn't healthy.
 #            The first time, it moves the app and its data off the old Docker stack and removes Docker.
+#   build    builds only and saves the release as a download (no SSH). For when GitHub can't reach the server:
+#            deploy it from a computer that can with  sh deploy/native/from-mac.sh <run id>
 #
 # One-time setup — repository secrets (Settings → Secrets and variables → Actions):
 #   DEPLOY_SSH_KEY      private key of a deploy-only SSH key whose public half is in the server's authorized_keys
@@ -17,7 +19,7 @@ on:
       action:
         description: "What to do on the server"
         type: choice
-        options: [check, deploy]
+        options: [check, deploy, build]
         default: check
 
 permissions:
@@ -35,6 +37,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Check secrets
+        if: ${{ inputs.action != 'build' }}
         env:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
@@ -46,6 +49,7 @@ jobs:
           case "$KEY" in *"PRIVATE KEY-----"*) ;; *) echo "::error::DEPLOY_SSH_KEY doesn't look like a private key."; exit 1 ;; esac
 
       - name: Set up SSH
+        if: ${{ inputs.action != 'build' }}
         env:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
@@ -70,7 +74,7 @@ jobs:
           echo "::error::Couldn't connect to the server over SSH."; exit 1
 
       - name: Install build tools (Rust, Trunk, Tailwind)
-        if: ${{ inputs.action == 'deploy' }}
+        if: ${{ inputs.action != 'check' }}
         run: |
           rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
           rustup default 1.100.1
@@ -78,7 +82,7 @@ jobs:
           cd web && npm install --no-save --no-audit --no-fund postcss@8.5.33 tailwindcss@4.3.5 @tailwindcss/postcss@4.3.5
 
       - name: Build
-        if: ${{ inputs.action == 'deploy' }}
+        if: ${{ inputs.action != 'check' }}
         run: |
           (cd web && trunk build --release)
           cargo build --release --locked -p omnexiar-server
@@ -88,6 +92,15 @@ jobs:
           tar -C release -czf release.tgz .
           echo "REL=${GITHUB_SHA::7}-${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
           ls -lh release.tgz
+
+      - name: Save the release as a download
+        if: ${{ inputs.action == 'build' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ env.REL }}
+          path: release.tgz
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Copy release and deploy files to the server
         if: ${{ inputs.action == 'deploy' }}
@@ -103,6 +116,7 @@ jobs:
           rsync -rlt --delete deploy/native/ omnexiar-vps:/opt/omnexiar/deploy/
 
       - name: Run on the server
+        if: ${{ inputs.action != 'build' }}
         env:
           ACTION: ${{ inputs.action }}
         run: ssh omnexiar-vps "sh /opt/omnexiar/deploy/server.sh $ACTION ${REL:-}"
