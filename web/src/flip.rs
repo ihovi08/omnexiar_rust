@@ -1,9 +1,28 @@
 //! Smooth board updates (FLIP): note where each card and scroll area is, let the screen change,
 //! then keep the scroll positions and slide every card from its old spot to its new one.
 //! Cards carry `data-flip="<id>"`; scroll areas carry `data-keep-scroll="<key>"`.
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use wasm_bindgen::{closure::Closure, JsCast};
 use web_sys::HtmlElement;
+
+thread_local! {
+    // Where the pointer held the card when the drag started, and where the card was let go.
+    static GRAB: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
+    static DROP: RefCell<Option<(String, f64, f64)>> = const { RefCell::new(None) };
+}
+
+/// A drag started: remember where on the card it was picked up.
+pub fn grab(card: &web_sys::Element, client_x: i32, client_y: i32) {
+    let r = card.get_bounding_client_rect();
+    GRAB.with(|g| g.set((client_x as f64 - r.left(), client_y as f64 - r.top())));
+}
+
+/// The card was dropped here: it glides from the drop point, not from its old place.
+pub fn dropped_at(id: &str, client_x: i32, client_y: i32) {
+    let (dx, dy) = GRAB.with(|g| g.get());
+    DROP.with(|d| *d.borrow_mut() = Some((id.to_string(), client_x as f64 - dx, client_y as f64 - dy)));
+}
 
 pub struct Snap {
     cards: HashMap<String, (f64, f64)>,
@@ -31,6 +50,10 @@ pub fn capture() -> Snap {
     let scroll = all("[data-keep-scroll]").into_iter().filter_map(|el| {
         Some((el.get_attribute("data-keep-scroll")?, (el.scroll_left(), el.scroll_top())))
     }).collect();
+    let mut cards: HashMap<String, (f64, f64)> = cards;
+    if let Some((id, x, y)) = DROP.with(|d| d.borrow_mut().take()) {
+        cards.insert(id, (x, y));
+    }
     Snap { cards, scroll }
 }
 
@@ -80,7 +103,7 @@ pub fn play(snap: Snap) {
         }
         for el in &moving {
             let s = el.style();
-            let _ = s.set_property("transition", "transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 180ms ease-out");
+            let _ = s.set_property("transition", "transform 340ms cubic-bezier(0.33, 1, 0.68, 1), opacity 240ms ease-out");
             let _ = s.remove_property("transform");
             let _ = s.remove_property("opacity");
         }
@@ -90,7 +113,7 @@ pub fn play(snap: Snap) {
             }
         });
         if let Some(w) = web_sys::window() {
-            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(done.unchecked_ref(), 260);
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(done.unchecked_ref(), 380);
         }
     });
     let _ = w.request_animation_frame(cb.unchecked_ref());

@@ -1,5 +1,6 @@
 //! A project's page: its boards as pills, and the open board's Kanban columns (src/components/boards/BoardView.tsx,
 //! BoardBar.tsx). Opening a project opens its first board; tasks live on boards, never on the project itself.
+use wasm_bindgen::JsCast;
 use crate::projects::{ColorPicker, Modal, BOARD_COLORS};
 use crate::task::{self, TaskActions, TaskDrawer};
 use crate::fill;
@@ -759,6 +760,7 @@ where
         over.set(false);
         if let Some(task) = dragging.get_untracked() {
             dragging.set(None);
+            crate::flip::dropped_at(&task, ev.client_x(), ev.client_y());
             let end = list().iter().filter(|x| x.id != task).map(|x| x.position).fold(0.0, f64::max) + 1000.0;
             move_task(task, col_id.get_value(), end);
         }
@@ -921,6 +923,7 @@ where
         ev.stop_propagation();
         if let Some(t) = dragging.get_untracked().filter(|t| *t != id) {
             dragging.set(None);
+            crate::flip::dropped_at(&t, ev.client_x(), ev.client_y());
             move_task(t, column.clone(), before);
         }
     };
@@ -928,6 +931,7 @@ where
         <div data-flip=task.id.clone() draggable=can_edit.then_some("true")
             on:dragstart=move |ev: web_sys::DragEvent| {
                 if let Some(dt) = ev.data_transfer() { let _ = dt.set_data("text/plain", &drag_id); }
+                if let Some(el) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { crate::flip::grab(&el, ev.client_x(), ev.client_y()); }
                 dragging.set(Some(drag_id.clone()));
             }
             on:dragend=move |_| dragging.set(None)
