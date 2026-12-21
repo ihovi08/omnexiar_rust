@@ -15,3 +15,6 @@ wasm-bindgen = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
 js-sys = "0.3"
 console_error_panic_hook = "0.1"
+# End-to-end encrypted chat (Olm + Megolm). No default features: libolm-compat and the precomputed tables are not
+# needed; wasm_js lets getrandom use the browser's crypto.getRandomValues.
+vodozemac = { version = "0.12.0", default-features = false, features = ["wasm_js"] }

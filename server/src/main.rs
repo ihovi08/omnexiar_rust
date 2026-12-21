@@ -93,6 +93,10 @@ mod wise_secret;
 mod avatars;
 // === search ===
 mod search_api;
+// === e2ee ===
+mod e2ee;
+mod e2ee_chat;
+mod migrations_extra;
 
 use axum::{
     extract::Request,
@@ -555,6 +559,20 @@ async fn main() {
         // === search ===
         .route("/search", get(search_api::search))
         .route("/search/palette", get(search_api::palette))
+        // === e2ee === keys, devices, to-device messages, key backup; encrypted chat receipts and timers
+        .route("/e2ee/me", get(e2ee::me))
+        .route("/e2ee/identity", post(e2ee::identity))
+        .route("/e2ee/devices", post(e2ee::add_device))
+        .route("/e2ee/devices/{id}/keys", post(e2ee::upload_keys))
+        .route("/e2ee/devices/{id}/delete", post(e2ee::delete_device))
+        .route("/e2ee/query", post(e2ee::query))
+        .route("/e2ee/claim", post(e2ee::claim))
+        .route("/e2ee/to-device", get(e2ee::inbox).post(e2ee::send_to_device))
+        .route("/e2ee/to-device/ack", post(e2ee::ack))
+        .route("/e2ee/backup", get(e2ee::get_backup).post(e2ee::put_backup).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)))
+        .route("/e2ee/channels/{id}", get(e2ee_chat::channel_info))
+        .route("/e2ee/channels/{id}/timer", post(e2ee_chat::set_timer))
+        .route("/e2ee/receipts", post(e2ee_chat::receipts))
         .fallback(|| async { ApiError::not_found("Not found") })
         // board:changed after writes to a board, its tasks, columns, checklists and comments.
         .layer(middleware::from_fn_with_state(state.clone(), live_api::track_boards));
@@ -563,6 +581,10 @@ async fn main() {
     email_jobs::start(state.db.clone());
 
     wise_matching::start(state.db.clone()); // === wise === (matching job + transfer webhook check)
+
+    // === e2ee === the encrypted chat tables (additive SQL) and the disappearing-messages job
+    migrations_extra::run(&state.db).await;
+    e2ee_chat::start(state.db.clone());
 
     let dist = std::env::var("WEB_DIST").unwrap_or_else(|_| "web/dist".into());
     // The release build stores brotli / zstd / gzip copies next to the web files (deploy.yml): served as they are,

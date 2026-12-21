@@ -4,6 +4,7 @@
 use crate::api;
 use crate::chat_icons::{self as ci, ic};
 use crate::chat_parts::*;
+use crate::e2ee_ui::{self as eu, Notice};
 use crate::ui::{self, toasts, Svg};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -104,7 +105,28 @@ struct S {
     file_count: RwSignal<i64>,
     files_version: RwSignal<u32>,
     draft_tick: RwSignal<u32>,
+    // === e2ee ===
+    notices: RwSignal<Vec<Notice>>,
+    timer: RwSignal<i64>,
+    privacy: RwSignal<bool>,
 }
+
+/// Opens an encrypted thread with the keys in this browser.
+fn reveal_thread(t: &mut Thread) {
+    eu::reveal(&mut t.parent);
+    eu::reveal_all(&mut t.replies);
+}
+
+/// The chat's main list as the server has it now (from its oldest message on): drops messages that are gone from
+/// the on-device search index.
+fn prune_index(cid: &str, list: &[Msg]) {
+    let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+    crate::e2ee::index_window(cid, list.first().map(|m| m.created_at.as_str()).unwrap_or(""), &ids);
+}
+
+/// A row in the conversation: a message (compact, new day, unread divider, seen) or a notice.
+#[derive(Clone)]
+enum Item { M(Msg, bool, bool, bool, bool), N(Notice) }
 
 impl S {
     fn next(&self) -> u32 { self.seq.update_value(|s| *s += 1); self.seq.get_value() }
@@ -114,6 +136,8 @@ impl S {
     }
     /// A message came back from the server (send, edit, delete, react): update it wherever it is shown.
     fn put(&self, m: Msg) {
+        let mut m = m;
+        eu::reveal(&mut m);
         if m.parent_id.is_none() {
             self.messages.update(|list| match list.iter_mut().find(|x| x.id == m.id) {
                 Some(x) => *x = m.clone(),
@@ -136,7 +160,7 @@ impl S {
     fn open_thread(&self, id: String) {
         let s = *self;
         spawn_local(async move {
-            if let Ok(t) = api::get::<Thread>(&format!("/api/chat/threads/{id}")).await { s.panel.try_set(false); s.thread.try_set(Some(t)); }
+            if let Ok(mut t) = api::get::<Thread>(&format!("/api/chat/threads/{id}")).await { reveal_thread(&mut t); s.panel.try_set(false); s.privacy.try_set(false); s.thread.try_set(Some(t)); }
         });
     }
     fn open_image(&self) -> Callback<(Att, Vec<Att>)> {
@@ -144,6 +168,7 @@ impl S {
         Callback::new(move |(a, all): (Att, Vec<Att>)| { let i = all.iter().position(|x| x.id == a.id).unwrap_or(0); lb.set(Some((all, i))); })
     }
     fn add_files(&self, list: Vec<web_sys::File>) {
+        if !can_send() { return; }
         let room = 10usize.saturating_sub(self.tray.with_untracked(|t| t.len()));
         for f in list.into_iter().take(room) {
             let key = self.next();
@@ -158,9 +183,9 @@ impl S {
         let Some(file) = self.files.with_value(|m| m.get(&key).cloned()) else { return };
         self.uploads.update(|u| if let Some(x) = u.iter_mut().find(|x| x.key == key) { x.status = UpSt::Uploading });
         spawn_local(async move {
-            let url = format!("/api/chat/upload?channelId={}", s.cid.get_value());
-            let r = api::post_file::<Att>(&url, &file, &String::from(js_sys::encode_uri_component(&file.name()))).await;
-            let st = match r { Ok(a) => UpSt::Done(a), Err(e) => UpSt::Error(if e.error.is_empty() { "Upload failed. Check your connection and try again.".into() } else { e.error }) };
+            // End-to-end encrypted: the file is encrypted here and only ciphertext is uploaded.
+            let r = if crate::e2ee::wait_ready().await { eu::upload(&s.cid.get_value(), &file).await } else { Err("Restore your encryption keys to send files.".to_string()) };
+            let st = match r { Ok(a) => UpSt::Done(a), Err(e) => UpSt::Error(e) };
             s.uploads.try_update(|u| if let Some(x) = u.iter_mut().find(|x| x.key == key) { x.status = st });
             s.flush();
         });
@@ -186,10 +211,17 @@ impl S {
         for o in waiting {
             let ups: Vec<Up> = s.uploads.with_untracked(|u| u.iter().filter(|x| o.keys.contains(&x.key)).cloned().collect());
             if ups.iter().any(|u| u.status != UpSt::Uploading && !matches!(u.status, UpSt::Done(_))) || ups.iter().any(|u| u.status == UpSt::Uploading) { continue; }
-            let ids: Vec<String> = ups.iter().filter_map(|u| if let UpSt::Done(a) = &u.status { Some(a.id.clone()) } else { None }).collect();
+            let atts: Vec<Att> = ups.iter().filter_map(|u| if let UpSt::Done(a) = &u.status { Some(a.clone()) } else { None }).collect();
+            let ids: Vec<String> = atts.iter().map(|a| a.id.clone()).collect();
             s.outbox.update(|ob| if let Some(x) = ob.iter_mut().find(|x| x.temp == o.temp) { x.status = "sending" });
             spawn_local(async move {
-                let mut body = json!({ "body": o.body, "attachmentIds": ids });
+                // The text and the files' names and keys are encrypted here (Megolm); the server gets ciphertext.
+                let sealed = eu::sealed(&s.cid.get_value(), &o.body, &atts, &s.users.get_value()).await;
+                let mut body = match sealed {
+                    Ok(b) => b,
+                    Err(e) => { s.outbox.try_update(|ob| if let Some(x) = ob.iter_mut().find(|x| x.temp == o.temp) { x.status = "error"; x.error = e; }); return; }
+                };
+                body["attachmentIds"] = json!(ids);
                 if let Some(c) = &o.card { body["ref"] = json!({ "kind": c.kind, "id": c.id }); }
                 match api::post::<Msg, _>(&format!("/api/chat/channels/{}/messages", s.cid.get_value()), &body).await {
                     Ok(m) => {
@@ -233,6 +265,15 @@ fn preview_of(m: &Msg) -> Preview {
         body: if m.body.is_empty() && m.ref_kind.is_some() { match m.ref_kind.as_deref() { Some("TASK") => "Shared a task".into(), Some("INVOICE") => "Shared an invoice".into(), _ => "Shared a contract".into() } } else { m.body.clone() },
         at: m.created_at.clone(),
         attachment: m.attachments.first().map(|a| PrevAtt { kind: a.kind.clone(), name: Some(a.name.clone()) }),
+        e2ee: None,
+    }
+}
+
+/// Sending needs this browser's encryption keys: otherwise the passphrase dialog opens.
+fn can_send() -> bool {
+    match crate::e2ee::status() {
+        crate::e2ee::Status::Ready | crate::e2ee::Status::Loading => true,
+        _ => { eu::gate().set(true); false }
     }
 }
 
@@ -247,13 +288,13 @@ fn Chat(p: Page) -> impl IntoView {
         cid: StoredValue::new(p.channel.id.clone()),
         me: StoredValue::new(p.me.clone()),
         users: StoredValue::new(p.users.clone()),
-        messages: RwSignal::new(p.messages.clone()),
+        messages: RwSignal::new({ let mut l = p.messages.clone(); eu::reveal_all(&mut l); prune_index(&p.channel.id, &l); l }),
         thread: RwSignal::new(None),
         cards: RwSignal::new(HashMap::new()),
         hidden_ids: RwSignal::new(HashSet::new()),
         lightbox: RwSignal::new(None),
         panel: RwSignal::new(false),
-        nav: RwSignal::new(p.nav.clone()),
+        nav: RwSignal::new({ let mut n = p.nav.clone(); for x in n.iter_mut() { eu::reveal_nav(x); } n }),
         outbox: RwSignal::new(vec![]),
         uploads: RwSignal::new(vec![]),
         tray: RwSignal::new(vec![]),
@@ -264,7 +305,11 @@ fn Chat(p: Page) -> impl IntoView {
         file_count: RwSignal::new(p.file_count),
         files_version: RwSignal::new(0),
         draft_tick: RwSignal::new(0),
+        notices: RwSignal::new(p.notices.clone()),
+        timer: RwSignal::new(p.timer_sec),
+        privacy: RwSignal::new(false),
     };
+    let can_create = p.can_create_channel;
     let cid = p.channel.id.clone();
     let ch = p.channel.clone();
     let manage = p.manage_members;
@@ -315,7 +360,11 @@ fn Chat(p: Page) -> impl IntoView {
                     connected.set(true);
                     typing.set(pl.typing);
                     if others_read.get_untracked() != pl.others_read_at { others_read.set(pl.others_read_at); }
-                    if let Some(list) = pl.messages {
+                    if let Some(n) = pl.notices { if s.notices.with_untracked(|x| x != &n) { s.notices.set(n); } }
+                    if let Some(ts) = pl.timer_sec { if s.timer.get_untracked() != ts { s.timer.set(ts); } }
+                    if let Some(mut list) = pl.messages {
+                        eu::reveal_all(&mut list);
+                        prune_index(&s.cid.get_value(), &list);
                         version.set_value(pl.v);
                         let me = s.me.with_value(|m| m.id.clone());
                         let fresh = s.messages.with_untracked(|old| {
@@ -334,7 +383,8 @@ fn Chat(p: Page) -> impl IntoView {
                         }
                         if let Some(fc) = pl.file_count { if fc != s.file_count.get_untracked() { s.file_count.set(fc); s.files_version.update(|v| *v += 1); } }
                         if let Some(m) = pl.members { if members.with_untracked(|x| x != &m) { members.set(m); } }
-                        if let Some(t) = pl.thread {
+                        if let Some(mut t) = pl.thread {
+                            reveal_thread(&mut t);
                             if s.thread.with_untracked(|cur| cur.as_ref().map(|c| c.parent.id == t.parent.id && c != &t).unwrap_or(false)) { s.thread.set(Some(t)); }
                         }
                     }
@@ -362,7 +412,8 @@ fn Chat(p: Page) -> impl IntoView {
         spawn_local(async move {
             let r = api::get::<NavPoll>(&format!("/api/chat/nav?open={}", s.cid.get_value())).await;
             if nav_busy.try_set_value(false).is_some() { return; }
-            let Ok(np) = r else { return };
+            let Ok(mut np) = r else { return };
+            for x in np.nav.iter_mut() { eu::reveal_nav(x); }
             let cur = s.cid.get_value();
             if !np.nav.iter().any(|n| n.id == cur) { nav_to_chat.with_value(|f| f()); return; }
             let old = s.nav.get_untracked();
@@ -400,6 +451,12 @@ fn Chat(p: Page) -> impl IntoView {
             "channel:changed" | "channel:read" if here => { poll(); set_timeout(poll, Duration::from_millis(700)); }
             "typing" if here => { poll(); set_timeout(poll, Duration::from_millis(3700)); }
             "channel:activity" | "presence" => poll_nav_live(),
+            // === e2ee === delivery and read ticks on my encrypted messages
+            "e2ee:receipt" if here => {
+                let (mid, st) = (d["messageId"].as_str().unwrap_or_default().to_string(), d["receipt"].as_str().map(String::from));
+                s.messages.update(|l| if let Some(m) = l.iter_mut().find(|m| m.id == mid) { m.receipt = st.clone(); });
+                s.thread.update(|t| if let Some(t) = t { for m in std::iter::once(&mut t.parent).chain(t.replies.iter_mut()) { if m.id == mid { m.receipt = st.clone(); } } });
+            }
             "connect" => { poll(); poll_nav_live(); }
             _ => {}
         }
@@ -421,11 +478,28 @@ fn Chat(p: Page) -> impl IntoView {
         });
     });
 
+    // === e2ee === keys arrived (or were restored): open the messages that were waiting, and the chat list.
+    Effect::new(move |_| {
+        eu::keys().get();
+        if s.messages.with_untracked(|l| l.iter().any(|m| m.lock == eu::WAITING)) { s.messages.update(|l| { eu::reopen(l); }); }
+        if s.thread.with_untracked(|t| t.as_ref().is_some_and(|t| std::iter::once(&t.parent).chain(t.replies.iter()).any(|m| m.lock == eu::WAITING))) {
+            s.thread.update(|t| if let Some(t) = t { eu::reopen(std::slice::from_mut(&mut t.parent)); eu::reopen(&mut t.replies); });
+        }
+        if s.nav.with_untracked(|n| n.iter().any(|x| x.last.as_ref().is_some_and(|l| l.e2ee.is_some()))) { s.nav.update(|n| for x in n.iter_mut() { eu::reveal_nav(x); }); }
+    });
+    // Read receipts: encrypted messages from others that are on screen (once each).
+    Effect::new(move |_| {
+        let me = s.me.with_value(|m| m.id.clone());
+        let ids: Vec<String> = s.messages.with(|l| l.iter().filter(|m| m.author.id != me && m.e2ee.is_some() && m.lock == eu::OPENED && m.deleted_at.is_none()).map(|m| m.id.clone()).collect());
+        if !ids.is_empty() && !hidden() { eu::ack(&s.cid.get_value(), vec![], ids); }
+    });
+
     let older = move |_| {
         let Some(first) = s.messages.with_untracked(|m| m.first().map(|x| x.created_at.clone())) else { return };
         let h = s.list.get_untracked().map(|el| el.scroll_height()).unwrap_or(0);
         spawn_local(async move {
-            if let Ok(more) = api::get::<Vec<Msg>>(&format!("/api/chat/channels/{}/older?before={}", s.cid.get_value(), js_sys::encode_uri_component(&first))).await {
+            if let Ok(mut more) = api::get::<Vec<Msg>>(&format!("/api/chat/channels/{}/older?before={}", s.cid.get_value(), js_sys::encode_uri_component(&first))).await {
+                eu::reveal_all(&mut more);
                 has_more.try_set(more.len() >= 50);
                 s.messages.try_update(|l| { let mut m = more; m.extend(l.drain(..)); *l = m; });
                 request_animation_frame(move || if let Some(el) = s.list.get_untracked() { el.set_scroll_top(el.scroll_height() - h) });
@@ -576,16 +650,24 @@ fn Chat(p: Page) -> impl IntoView {
         let seen_at = others_read.get().map(|x| ui::ms(&x));
         let fu = first_unread.get_value();
         let list: Vec<Msg> = s.messages.get().into_iter().filter(|m| !hide.contains(&m.id)).collect();
-        let mut out = vec![];
+        // Notices (keys changed, disappearing messages) between the messages, by time; none before the loaded ones.
+        let oldest = if has_more.get() { list.first().map(|m| ui::ms(&m.created_at)).unwrap_or(0.0) } else { 0.0 };
+        let mut notices: std::collections::VecDeque<Notice> = s.notices.get().into_iter().filter(|n| ui::ms(&n.created_at) >= oldest).collect();
+        let mut out: Vec<(String, Item)> = vec![];
         for (i, m) in list.iter().enumerate() {
+            while notices.front().is_some_and(|n| ui::ms(&n.created_at) <= ui::ms(&m.created_at)) {
+                let n = notices.pop_front().unwrap_or_else(|| unreachable!());
+                out.push((format!("n{}", n.id), Item::N(n)));
+            }
             let prev = if i > 0 { list.get(i - 1) } else { None };
             let new_day = prev.map(|p| !same_day(&p.created_at, &m.created_at)).unwrap_or(true);
             let divider = fu.as_deref() == Some(m.id.as_str());
             let compact = !new_day && !divider && prev.map(|p| p.author.id == m.author.id && ui::ms(&m.created_at) - ui::ms(&p.created_at) < 300_000.0).unwrap_or(false);
             let seen = m.author.id == me_for_rows && seen_at.map(|s| ui::ms(&m.created_at) <= s).unwrap_or(false);
             let key = format!("{}|{compact}|{new_day}|{divider}|{seen}", m.sig());
-            out.push((key, m.clone(), compact, new_day, divider, seen));
+            out.push((key, Item::M(m.clone(), compact, new_day, divider, seen)));
         }
+        out.extend(notices.into_iter().map(|n| (format!("n{}", n.id), Item::N(n))));
         out
     };
 
@@ -601,6 +683,8 @@ fn Chat(p: Page) -> impl IntoView {
     let cid_for_files = cid.clone();
     let cid_for_members = cid.clone();
     let cid_for_search = cid.clone();
+    let cid_for_privacy = cid.clone();
+    let privacy_other = ch.other_user_id.clone().map(|o| (o, ch.name.clone()));
     let ch_name_plain = ch.name.clone();
     let is_direct = ch.is_direct;
     let dm_name = ch.name.clone();
@@ -622,7 +706,7 @@ fn Chat(p: Page) -> impl IntoView {
                             <div class="fixed inset-0 z-30" on:click=move |_| new_chat.set(false)></div>
                             <div class="absolute right-0 top-full mt-2 z-40 w-[300px] max-w-[calc(100vw-16px)] rounded-xl border border-line-strong bg-surface-2 p-2 shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45)]">
                                 <p class="px-2 pt-1 pb-2 text-base font-semibold leading-[1.4]">"New chat"</p>
-                                <div class="px-1 pb-2"><button on:click=move |_| { new_chat.set(false); new_channel.set(true); } class="w-full flex items-center gap-2.5 px-1 h-10 rounded-md text-sm text-fg hover:bg-surface">{channel_avatar(false, 24)}"New channel"</button></div>
+                                {can_create.then(|| view! { <div class="px-1 pb-2"><button on:click=move |_| { new_chat.set(false); new_channel.set(true); } class="w-full flex items-center gap-2.5 px-1 h-10 rounded-md text-sm text-fg hover:bg-surface">{channel_avatar(false, 24)}"New channel"</button></div> })}
                                 <div class="max-h-72 overflow-y-auto">
                                     {move || { let c = dm_candidates(); let none = c.is_empty(); view! {
                                         {c.into_iter().map(|u| { let id = u.id.clone(); let oid = u.id.clone(); view! {
@@ -658,6 +742,11 @@ fn Chat(p: Page) -> impl IntoView {
                     <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-2 min-w-0">
                             <h1 class="text-base font-semibold leading-[1.4] truncate">{ch.name.clone()}</h1>
+                            {eu::lock_icon("size-3.5 shrink-0 text-subtle")}
+                            {move || (s.timer.get() > 0).then(|| view! {
+                                <span class="shrink-0 inline-flex items-center gap-1 text-xs leading-[1.3] text-muted tabular-nums" title=format!("Disappearing messages: {}", eu::timer_label(s.timer.get())) data-timer=s.timer.get().to_string()>
+                                    <Svg html=ic(ci::CLOCK_FILL, "size-3.5 text-subtle") />{eu::timer_short(s.timer.get())}</span>
+                            })}
                             {ch.shared.is_some().then(|| view! { <span class="tag-warning shrink-0 font-medium leading-[1.3]">"External"</span> })}
                         </div>
                         <p class="text-xs leading-[1.5] text-muted truncate">
@@ -667,7 +756,10 @@ fn Chat(p: Page) -> impl IntoView {
                     </div>
                     <button type="button" on:click=move |_| search.set(Some("chat")) aria-label="Search in chat" title="Search in chat" class="size-9 shrink-0 grid place-items-center rounded-full text-subtle enabled:hover:bg-surface-2 enabled:hover:text-fg disabled:cursor-default">
                         <Svg html=ic(ci::SEARCH_FILL, "size-[18px]") /></button>
-                    <button type="button" on:click=move |_| { s.thread.set(None); s.panel.update(|p| *p = !*p); } aria-label="Files & media" title="Files & media" aria-pressed=move || s.panel.get().to_string()
+                    <button type="button" on:click=move |_| { s.thread.set(None); s.panel.set(false); s.privacy.update(|p| *p = !*p); } aria-label="Privacy and security" title="Privacy and security" aria-pressed=move || s.privacy.get().to_string()
+                        class=move || if s.privacy.get() { "size-9 shrink-0 grid place-items-center rounded-full text-subtle enabled:hover:bg-surface-2 enabled:hover:text-fg bg-brand-subtle text-brand-text" } else { "size-9 shrink-0 grid place-items-center rounded-full text-subtle enabled:hover:bg-surface-2 enabled:hover:text-fg" }>
+                        <Svg html=ic(ci::L_SHIELD_CHECK, "size-[18px]") /></button>
+                    <button type="button" on:click=move |_| { s.thread.set(None); s.privacy.set(false); s.panel.update(|p| *p = !*p); } aria-label="Files & media" title="Files & media" aria-pressed=move || s.panel.get().to_string()
                         class=move || if s.panel.get() { "size-9 shrink-0 grid place-items-center rounded-full text-subtle enabled:hover:bg-surface-2 enabled:hover:text-fg disabled:cursor-default bg-brand-subtle text-brand-text" } else { "size-9 shrink-0 grid place-items-center rounded-full text-subtle enabled:hover:bg-surface-2 enabled:hover:text-fg disabled:cursor-default" }>
                         <Svg html=ic(ci::FOLDER_FILL, "size-[18px]") /></button>
                     {(!ch.is_direct).then(|| view! {
@@ -704,18 +796,23 @@ fn Chat(p: Page) -> impl IntoView {
                                 <div class="py-12 flex flex-col items-center gap-2.5 text-center">
                                     <span class="size-14 rounded-full bg-brand-subtle grid place-items-center"><Svg html=ic(ci::MESSAGE_SQUARE_FILL, "size-6 text-brand-text") /></span>
                                     <h3 class="text-base leading-[1.4] font-semibold text-fg">"Say hello to your team"</h3>
-                                    <p class="text-xs leading-[1.5] text-muted max-w-[420px]">"Create a channel for a project, or use Slack instead."</p>
-                                    <div class="flex flex-wrap justify-center gap-2">
-                                        <button on:click=move |_| new_channel.set(true) class=EMPTY_PRIMARY>"Create channel"</button>
-                                        <A href="/settings/modules" attr:class=EMPTY_GHOST>"Connect Slack"</A>
-                                    </div>
+                                    {can_create.then(|| view! {
+                                        <p class="text-xs leading-[1.5] text-muted max-w-[420px]">"Create a channel for a project, or use Slack instead."</p>
+                                        <div class="flex flex-wrap justify-center gap-2">
+                                            <button on:click=move |_| new_channel.set(true) class=EMPTY_PRIMARY>"Create channel"</button>
+                                            <A href="/settings/modules" attr:class=EMPTY_GHOST>"Connect Slack"</A>
+                                        </div>
+                                    })}
                                 </div>
                             }.into_any() })}
                             <For each=rows key=|r| r.0.clone() let:r>
-                                {let (_, m, compact, new_day, divider, seen) = r; let id = m.id.clone(); let created = m.created_at.clone(); view! {
-                                    {new_day.then(|| pill(day_label(&created), false))}
-                                    {divider.then(|| pill("Unread messages".into(), true))}
-                                    <MessageRow s=s m=m compact=compact seen=seen narrow=false on_thread=Some(Callback::new(move |_| s.open_thread(id.clone()))) />
+                                {match r.1 {
+                                    Item::N(n) => eu::notice_row(&n, &s.me.with_value(|m| m.id.clone())).into_any(),
+                                    Item::M(m, compact, new_day, divider, seen) => { let id = m.id.clone(); let created = m.created_at.clone(); view! {
+                                        {new_day.then(|| pill(day_label(&created), false))}
+                                        {divider.then(|| pill("Unread messages".into(), true))}
+                                        <MessageRow s=s m=m compact=compact seen=seen narrow=false on_thread=Some(Callback::new(move |_| s.open_thread(id.clone()))) />
+                                    }.into_any() }
                                 }}
                             </For>
                             <For each=move || s.outbox.get() key=move |o| format!("{}{}{:?}", o.temp, o.status, s.uploads.with_untracked(|u| u.iter().filter(|x| o.keys.contains(&x.key)).map(|x| format!("{:?}", matches!(x.status, UpSt::Done(_)))).collect::<Vec<_>>())) let:o>
@@ -745,11 +842,16 @@ fn Chat(p: Page) -> impl IntoView {
                         </div>
                     </div>
                 })}
+                <eu::SetupBanner />
                 <Composer s=s parent=None placeholder=placeholder attach=true external=external.clone() />
             </section>
+            <eu::Gate me=me_id.clone() />
+            {move || s.privacy.get().then(|| view! {
+                <eu::PrivacyPanel channel_id=cid_for_privacy.clone() other=privacy_other.clone() timer=s.timer close=Callback::new(move |_| s.privacy.set(false)) />
+            })}
 
-            {move || (s.panel.get() && s.thread.with(|t| t.is_none())).then(|| view! {
-                <FilesPanel channel_id=cid_for_files.clone() channel_name=ch_label2.clone() version=Signal::derive(move || s.files_version.get()) close=Callback::new(move |_| s.panel.set(false)) open_image=s.open_image() />
+            {move || (s.panel.get() && !s.privacy.get() && s.thread.with(|t| t.is_none())).then(|| view! {
+                <FilesPanel channel_id=cid_for_files.clone() channel_name=ch_label2.clone() version=Signal::derive(move || s.files_version.get()) close=Callback::new(move |_| s.panel.set(false)) open_image=s.open_image() local=Signal::derive(move || s.messages.get()) />
             })}
             {move || s.lightbox.get().map(|(items, start)| view! { <Lightbox items=items start=start close=Callback::new(move |_| s.lightbox.set(None)) /> })}
 
@@ -784,7 +886,7 @@ fn Chat(p: Page) -> impl IntoView {
             } })}
 
             {move || search.get().map(|k| view! {
-                <SearchDialog close=Callback::new(move |_| search.set(None)) chats=(k == "all").then(|| s.nav.get_untracked())
+                <SearchDialog close=Callback::new(move |_| search.set(None)) chats=(k == "all").then(|| s.nav.get_untracked()) known=s.nav.get_untracked()
                     scope=(k == "chat").then(|| (cid_for_search.clone(), ch_label4.clone())) />
             })}
             <Show when=move || new_channel.get()><NewChannelModal close=Callback::new(move |_| new_channel.set(false)) /></Show>
@@ -928,12 +1030,18 @@ fn MessageRow(s: S, m: Msg, compact: bool, seen: bool, narrow: bool, on_thread: 
         }, Duration::from_millis(6000));
         t.action("Message deleted", "Undo", false, move || { s.hidden_ids.update(|h| { h.remove(&mid); }); });
     };
+    let enc_atts = StoredValue::new(m.e2ee.is_some().then(|| m.attachments.clone()));
     let save = move || {
         let body = draft.get_untracked();
         editing.set(false);
         if body.trim().is_empty() { return; }
         spawn_local(async move {
-            match api::post::<Msg, _>(&format!("/api/chat/messages/{}/edit", id.get_value()), &json!({ "body": body })).await {
+            // An encrypted message is edited with new ciphertext (its files keep their keys).
+            let req = match enc_atts.get_value() {
+                Some(atts) => match eu::sealed(&s.cid.get_value(), &body, &atts, &s.users.get_value()).await { Ok(v) => v, Err(e) => { t.error(e); return; } },
+                None => json!({ "body": body }),
+            };
+            match api::post::<Msg, _>(&format!("/api/chat/messages/{}/edit", id.get_value()), &req).await {
                 Ok(m) => s.put(m),
                 Err(e) => t.error(e.error),
             }
@@ -944,6 +1052,10 @@ fn MessageRow(s: S, m: Msg, compact: bool, seen: bool, narrow: bool, on_thread: 
         match grouped.iter_mut().find(|g| g.0 == r.emoji) { Some(g) => g.1.push(r.user_id.clone()), None => grouped.push((r.emoji.clone(), vec![r.user_id.clone()])) }
     }
     let deleted = m.deleted_at.is_some();
+    let lock = m.lock;
+    let receipt = m.receipt.clone();
+    let encrypted = m.e2ee.is_some();
+    let expires = m.expires_at.clone();
     let body = m.body.clone();
     let has_body = !m.body.is_empty();
     let width = if narrow { "max-w-[calc(100%-44px)]" } else { "max-w-[min(560px,calc(100%-44px))]" };
@@ -972,16 +1084,25 @@ fn MessageRow(s: S, m: Msg, compact: bool, seen: bool, narrow: bool, on_thread: 
                     <p class="text-xs leading-[1.5] text-faint flex items-center gap-2">
                         {if mine { view! {
                             <span class="tabular-nums">{time.clone()}</span>
-                            <span class="flex items-center gap-1"><Svg html=ic(ci::READ_TICKS, if seen { "w-3.5 text-brand-text" } else { "w-3.5 text-faint" }) />{if seen { "Seen" } else { "Sent" }}</span>
+                            {expires.clone().map(|x| expiry(&x))}
+                            {if encrypted { let st = receipt.clone().unwrap_or_else(|| "sent".into()); view! { <span class="flex items-center gap-1">{eu::ticks(&st, false)}{match st.as_str() { "read" => "Seen", "delivered" => "Delivered", _ => "Sent" }}</span> }.into_any() }
+                             else { view! { <span class="flex items-center gap-1"><Svg html=ic(ci::READ_TICKS, if seen { "w-3.5 text-brand-text" } else { "w-3.5 text-faint" }) />{if seen { "Seen" } else { "Sent" }}</span> }.into_any() }}
                             <span class="text-sm leading-[1.5] font-semibold text-fg">"You"</span>
                         }.into_any() } else { view! {
                             <span class="text-sm leading-[1.5] font-semibold" style=format!("color:{}", name_color(&m.author.id))>{m.author.name.clone()}</span>
                             <span class="tabular-nums">{time.clone()}</span>
+                            {expires.clone().map(|x| expiry(&x))}
                         }.into_any() }}
                     </p>
                 })}
-                <div class="relative max-w-full">
+                <div class="relative max-w-full" data-encrypted=encrypted.then_some("")>
                     {move || if deleted { view! { <p class="rounded-xl bg-surface-2/60 px-3 py-2 text-sm italic text-muted">"This message was deleted."</p> }.into_any() }
+                    else if lock == eu::WAITING || lock == eu::UNREADABLE { view! {
+                        <p class="rounded-xl bg-surface-2/60 px-3 py-2 text-sm italic text-muted flex items-center gap-2" data-e2ee-lock=if lock == eu::WAITING { "waiting" } else { "unreadable" }>
+                            {eu::lock_icon("size-3.5 shrink-0 text-subtle")}
+                            {if lock == eu::WAITING { "Waiting for this message. It appears when the sender’s device shares its key." } else { "This message can’t be read on this device." }}
+                        </p>
+                    }.into_any() }
                     else if editing.get() { view! {
                         <form on:submit=move |e| { e.prevent_default(); save(); } class="space-y-1 w-[min(520px,70vw)]">
                             <textarea class="input text-sm" rows="2" prop:value=draft autofocus on:input=move |e| draft.set(event_target_value(&e))
@@ -995,7 +1116,7 @@ fn MessageRow(s: S, m: Msg, compact: bool, seen: bool, narrow: bool, on_thread: 
                             {ref_kind.clone().map(|k| { let mid = id.get_value(); view! { {move || message_card(&k, cards.with(|c| c.get(&mid).cloned()))} } })}
                         </div>
                     }.into_any() }}
-                    {move || (!deleted && !editing.get()).then(|| { let body = body.clone(); view! {
+                    {move || (!deleted && !editing.get() && lock != eu::WAITING && lock != eu::UNREADABLE).then(|| { let body = body.clone(); view! {
                         <div class=if mine { "absolute -top-4 z-10 hidden group-hover:flex group-focus-within:flex max-md:!hidden w-max gap-0.5 bg-surface-2 border border-hover rounded-lg p-1 right-2" } else { "absolute -top-4 z-10 hidden group-hover:flex group-focus-within:flex max-md:!hidden w-max gap-0.5 bg-surface-2 border border-hover rounded-lg p-1 left-2" }>
                             <button class="p-1.5 rounded hover:bg-surface text-subtle hover:text-fg" title="React" aria-label="Add reaction" on:click=move |_| picker.update(|v| *v = !*v)><Svg html=ic(ci::SMILE_FILL, "size-3.5") /></button>
                             {on_thread.map(|f| view! { <button class="p-1.5 rounded hover:bg-surface text-subtle hover:text-fg" title="Reply in thread" aria-label="Reply in thread" on:click=move |_| f.run(())><Svg html=ic(ci::CHAT_CIRCLE_FILL, "size-3.5") /></button> })}
@@ -1031,6 +1152,12 @@ fn MessageRow(s: S, m: Msg, compact: bool, seen: bool, narrow: bool, on_thread: 
             </div>
         </div>
     }
+}
+
+/// A disappearing message: the time it has left.
+fn expiry(at: &str) -> impl IntoView {
+    let left = ((ui::ms(at) - js_sys::Date::now()) / 1000.0).max(0.0) as i64;
+    view! { <span class="inline-flex items-center gap-0.5 tabular-nums" title="Disappearing message" data-expires=at.to_string()><Svg html=ic(ci::CLOCK_FILL, "size-3 text-subtle") />{eu::timer_short(left.max(1))}</span> }
 }
 
 // ───────────── Composer ─────────────
@@ -1129,6 +1256,7 @@ fn Composer(s: S, parent: Option<String>, placeholder: String, attach: bool, ext
         let body = text.get_untracked().trim().to_string();
         let files = attach && (s.tray.with_untracked(|t| !t.is_empty()) || card.with_untracked(|c| c.is_some()));
         if body.is_empty() && !files { return; }
+        if !can_send() { return; }
         mention.set(None);
         match parent.get_value() {
             None => { s.submit(body, card.get_untracked()); card.set(None); set_text(String::new()); }
@@ -1136,7 +1264,9 @@ fn Composer(s: S, parent: Option<String>, placeholder: String, attach: bool, ext
                 set_text(String::new());
                 let cid = s.cid.get_value();
                 spawn_local(async move {
-                    match api::post::<Msg, _>(&format!("/api/chat/channels/{cid}/messages"), &json!({ "body": body, "parentId": pid })).await {
+                    let mut req = match eu::sealed(&cid, &body, &[], &s.users.get_value()).await { Ok(v) => v, Err(e) => { text.try_set(body); t.error(e); return; } };
+                    req["parentId"] = json!(pid);
+                    match api::post::<Msg, _>(&format!("/api/chat/channels/{cid}/messages"), &req).await {
                         Ok(m) => s.put(m),
                         Err(e) => { text.try_set(body); t.error(e.error); }
                     }

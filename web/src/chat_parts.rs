@@ -16,7 +16,12 @@ use std::collections::HashMap;
 
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct Att { pub id: String, pub name: String, pub mime: String, pub kind: String, pub size: i64, pub duration_sec: Option<i64> }
+pub struct Att {
+    pub id: String, pub name: String, pub mime: String, pub kind: String, pub size: i64, pub duration_sec: Option<i64>,
+    // === e2ee === an encrypted file's AES-GCM key and nonce (from inside its message)
+    #[serde(default)] pub key: Option<String>,
+    #[serde(default)] pub iv: Option<String>,
+}
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Reaction { pub emoji: String, pub user_id: String }
@@ -39,19 +44,29 @@ pub struct Msg {
     pub reactions: Vec<Reaction>,
     pub replies: i64,
     pub attachments: Vec<Att>,
+    // === e2ee ===
+    #[serde(default)]
+    pub e2ee: Option<crate::e2ee::Cipher>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub receipt: Option<String>,
+    /// e2ee_ui::PLAIN / OPENED / WAITING / UNREADABLE
+    #[serde(skip)]
+    pub lock: u8,
 }
 impl Msg {
     /// Changes when anything shown in the row changes (keys the rows, so untouched rows keep their state).
     pub fn sig(&self) -> String {
         let rx: Vec<String> = self.reactions.iter().map(|r| format!("{}{}", r.emoji, r.user_id)).collect();
-        format!("{}|{:?}|{:?}|{}|{}|{}", self.id, self.edited_at, self.deleted_at, rx.join(","), self.replies, self.attachments.len())
+        format!("{}|{:?}|{:?}|{}|{}|{}|{}|{:?}", self.id, self.edited_at, self.deleted_at, rx.join(","), self.replies, self.attachments.len(), self.lock, self.receipt)
     }
 }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 pub struct PrevAtt { pub kind: String, pub name: Option<String> }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct Preview { pub id: Option<String>, pub author: String, pub author_id: String, pub body: String, pub at: String, pub attachment: Option<PrevAtt> }
+pub struct Preview { pub id: Option<String>, pub author: String, pub author_id: String, pub body: String, pub at: String, pub attachment: Option<PrevAtt>, #[serde(default)] pub e2ee: Option<crate::e2ee::Cipher> }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct NavItem {
@@ -124,7 +139,15 @@ pub struct Page {
     pub others_read_at: Option<String>,
     pub file_count: i64,
     pub v: u64,
+    // === e2ee ===
+    #[serde(default)]
+    pub notices: Vec<crate::e2ee_ui::Notice>,
+    #[serde(default)]
+    pub timer_sec: i64,
+    #[serde(default = "yes")]
+    pub can_create_channel: bool,
 }
+fn yes() -> bool { true }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Typing { pub user_id: String, pub name: String, #[serde(default)] pub photo: Option<String> }
@@ -140,6 +163,11 @@ pub struct Poll {
     pub file_count: Option<i64>,
     pub members: Option<Vec<Member>>,
     pub thread: Option<Thread>,
+    // === e2ee ===
+    #[serde(default)]
+    pub notices: Option<Vec<crate::e2ee_ui::Notice>>,
+    #[serde(default)]
+    pub timer_sec: Option<i64>,
 }
 #[derive(Clone, Deserialize, Debug)]
 pub struct NavPoll { pub nav: Vec<NavItem>, pub online: Vec<String> }
@@ -414,7 +442,7 @@ pub fn MessageAttachments(items: Vec<Att>, open_image: Callback<(Att, Vec<Att>)>
                             view! {
                                 <button on:click=move |_| open_image.run((a2.clone(), all.clone())) aria-label=format!("Open {}", a.name)
                                     class=if n == 1 { "relative overflow-hidden rounded-lg bg-surface-2 border border-hover max-w-[380px] max-h-[280px]" } else { "relative overflow-hidden rounded-lg bg-surface-2 border border-hover w-[150px] h-[110px]" }>
-                                    <img src=file_url(&a.id, false) alt=a.name.clone() loading="lazy" class=if n == 1 { "block max-w-[380px] max-h-[280px] object-contain" } else { "block size-full object-cover" } />
+                                    <img src=crate::e2ee_ui::att_src(&a, false) alt=a.name.clone() loading="lazy" class=if n == 1 { "block max-w-[380px] max-h-[280px] object-contain" } else { "block size-full object-cover" } />
                                     {(i == 2 && extra > 0).then(|| view! { <span class="absolute inset-0 bg-black/55 grid place-items-center text-xl leading-[1.3] font-semibold text-fg">{format!("+{extra}")}</span> })}
                                 </button>
                             }
@@ -432,7 +460,7 @@ pub fn MessageAttachments(items: Vec<Att>, open_image: Callback<(Att, Vec<Att>)>
 pub fn file_card(a: Att) -> impl IntoView {
     let label = type_label(&a.mime, &a.name);
     view! {
-        <a href=file_url(&a.id, true) download=a.name.clone() class="group/file w-full max-w-[380px] h-[60px] flex items-center gap-3 rounded-lg border border-hover bg-surface-2 pl-3 pr-3.5 hover:border-line-strong">
+        <a href=crate::e2ee_ui::att_src(&a, true) download=a.name.clone() class="group/file w-full max-w-[380px] h-[60px] flex items-center gap-3 rounded-lg border border-hover bg-surface-2 pl-3 pr-3.5 hover:border-line-strong">
             {type_badge(&label, false)}
             <span class="flex-1 min-w-0 leading-[1.5]">
                 <span class="block truncate text-sm font-semibold text-fg">{a.name.clone()}</span>
@@ -468,7 +496,7 @@ fn VoiceNote(a: Att) -> impl IntoView {
     };
     view! {
         <div class="w-[min(320px,100%)] flex items-center gap-2.5 rounded-lg border border-hover bg-surface-2 pl-1.5 pr-2 py-1.5">
-            <audio node_ref=audio src=file_url(&a.id, false) preload="metadata"
+            <audio node_ref=audio src=crate::e2ee_ui::att_src(&a, false) preload="metadata"
                 on:loadedmetadata=move |_| if let Some(d) = el().and_then(|e| js_get(&e, "duration")).filter(|d| d.is_finite() && *d > 0.0) { dur.set(d) }
                 on:timeupdate=move |_| if let Some(x) = el().and_then(|e| js_get(&e, "currentTime")) { t.set(x) }
                 on:play=move |_| playing.set(true) on:pause=move |_| playing.set(false) on:ended=move |_| { playing.set(false); t.set(0.0); }></audio>
@@ -502,12 +530,12 @@ pub fn Lightbox(items: Vec<Att>, start: usize, close: Callback<()>) -> impl Into
         {move || { let a = cur(); view! {
             <Modal title=a.name.clone() size="lg" close=close description=format!("{} of {n} · {}", i.get() + 1, fmt_bytes(a.size))>
                 <div class="rounded-lg bg-ink grid place-items-center min-h-[300px]">
-                    <img src=file_url(&a.id, false) alt=a.name.clone() class="max-h-[65vh] max-w-full object-contain" />
+                    <img src=crate::e2ee_ui::att_src(&a, false) alt=a.name.clone() class="max-h-[65vh] max-w-full object-contain" />
                 </div>
                 <div class="flex items-center gap-2 mt-3">
                     <button class="btn-ghost btn-sm" disabled=move || i.get() == 0 on:click=move |_| i.update(|x| *x = x.saturating_sub(1))>"Previous"</button>
                     <button class="btn-ghost btn-sm" disabled=move || i.get() + 1 >= n on:click=move |_| i.update(|x| *x = (*x + 1).min(n - 1))>"Next"</button>
-                    <a class="btn-secondary btn-sm ml-auto" href=file_url(&a.id, true) download=a.name.clone()><Svg html=ic(ci::L_DOWNLOAD, "size-3.5") />"Download"</a>
+                    <a class="btn-secondary btn-sm ml-auto" href=crate::e2ee_ui::att_src(&a, true) download=a.name.clone()><Svg html=ic(ci::L_DOWNLOAD, "size-3.5") />"Download"</a>
                 </div>
             </Modal>
         } }}
@@ -543,8 +571,36 @@ fn file_rows(list: Vec<FileRow>) -> impl IntoView {
     }).collect_view()
 }
 
+/// Files in encrypted messages opened on this device (the server can't list them: their names and keys are inside
+/// the messages): (file, sent at, author), newest first.
+fn local_files(list: &[Msg]) -> Vec<(Att, String, String)> {
+    let mut out: Vec<(Att, String, String)> = list.iter()
+        .filter(|m| m.e2ee.is_some() && m.deleted_at.is_none() && m.lock == crate::e2ee_ui::OPENED)
+        .flat_map(|m| m.attachments.iter().map(|a| (a.clone(), m.created_at.clone(), m.author.name.clone())).collect::<Vec<_>>())
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
+fn local_file_rows(list: Vec<(Att, String, String)>) -> impl IntoView {
+    list.into_iter().map(|(a, at, author)| {
+        let label = type_label(&a.mime, &a.name);
+        view! {
+            <a href=crate::e2ee_ui::att_src(&a, true) download=a.name.clone() class="group flex items-center gap-2.5 rounded hover:bg-surface-2 -mx-1 px-1 py-0.5">
+                {type_badge(&label, true)}
+                <span class="flex-1 min-w-0 text-xs leading-[1.5]"><span class="block truncate text-fg">{a.name.clone()}</span>
+                    <span class="block text-muted">{format!("{} · {} · {}", fmt_bytes(a.size), crate::first_name(&author), when_short(&at))}</span></span>
+                <span aria-label="Download" class="contents"><Svg html=ic(ci::L_DOWNLOAD, "size-4 text-muted group-hover:text-fg") /></span>
+            </a>
+        }
+    }).collect_view()
+}
+
 #[component]
-pub fn FilesPanel(channel_id: String, #[prop(into)] channel_name: String, version: Signal<u32>, close: Callback<()>, open_image: Callback<(Att, Vec<Att>)>) -> impl IntoView {
+pub fn FilesPanel(channel_id: String, #[prop(into)] channel_name: String, version: Signal<u32>, close: Callback<()>, open_image: Callback<(Att, Vec<Att>)>,
+    /// The chat's messages on screen: their encrypted files are listed from here.
+    #[prop(optional)] local: Option<Signal<Vec<Msg>>>) -> impl IntoView {
+    let local_list = move || local.map(|l| l.with(|l| local_files(l))).unwrap_or_default();
     let data = RwSignal::new(None::<Result<FilesData, ()>>);
     let tab = RwSignal::new("media");
     let cid = channel_id.clone();
@@ -571,7 +627,8 @@ pub fn FilesPanel(channel_id: String, #[prop(into)] channel_name: String, versio
                     <button role="tab" aria-selected=move || (tab.get() == k).to_string() on:click=move |_| tab.set(k) class="p-2 pb-0 flex flex-col gap-2 min-h-11">
                         <span class="flex gap-1 text-xs whitespace-nowrap">
                             <span class=move || if tab.get() == k { "leading-[1.3] font-medium text-fg" } else { "leading-[1.3] font-medium text-muted" }>{l}</span>
-                            <span class="leading-[1.3] text-muted">{move || data.with(|d| match d { Some(Ok(d)) => match k { "media" => d.counts.media, "files" => d.counts.files, _ => d.counts.links }.to_string(), _ => String::new() })}</span>
+                            <span class="leading-[1.3] text-muted">{move || { let lf = local_list(); let li = lf.iter().filter(|x| x.0.kind == "IMAGE").count() as i64; let lo = lf.len() as i64 - li;
+                                data.with(|d| match d { Some(Ok(d)) => match k { "media" => d.counts.media + li, "files" => d.counts.files + lo, _ => d.counts.links }.to_string(), _ => String::new() }) }}</span>
                         </span>
                         <span class=move || if tab.get() == k { "h-0.5 w-full bg-brand-soft" } else { "h-0.5 w-full" }></span>
                     </button>
@@ -586,34 +643,42 @@ pub fn FilesPanel(channel_id: String, #[prop(into)] channel_name: String, versio
                     </div></div> }.into_any(),
                     Some(Ok(d)) => match tab.get() {
                         "media" => {
-                            let media: Vec<Att> = d.media.iter().map(|m| Att { id: m.id.clone(), name: m.name.clone(), size: m.size, mime: "image/*".into(), kind: "IMAGE".into(), duration_sec: None }).collect();
-                            let groups: Vec<(&str, Vec<MediaRow>)> = vec![
-                                ("This week", d.media.iter().filter(|m| this_week(&m.at)).cloned().collect::<Vec<_>>()),
-                                ("Earlier", d.media.iter().filter(|m| !this_week(&m.at)).cloned().collect::<Vec<_>>()),
+                            let lf = local_list();
+                            // Photos from the server (unencrypted) and from encrypted messages opened here, newest first.
+                            let mut rows: Vec<(Att, String)> = d.media.iter().map(|m| (Att { id: m.id.clone(), name: m.name.clone(), size: m.size, mime: "image/*".into(), kind: "IMAGE".into(), duration_sec: None, key: None, iv: None }, m.at.clone())).collect();
+                            rows.extend(lf.iter().filter(|x| x.0.kind == "IMAGE").map(|x| (x.0.clone(), x.1.clone())));
+                            rows.sort_by(|a, b| b.1.cmp(&a.1));
+                            let media: Vec<Att> = rows.iter().map(|r| r.0.clone()).collect();
+                            let groups: Vec<(&str, Vec<(Att, String)>)> = vec![
+                                ("This week", rows.iter().filter(|m| this_week(&m.1)).cloned().collect::<Vec<_>>()),
+                                ("Earlier", rows.iter().filter(|m| !this_week(&m.1)).cloned().collect::<Vec<_>>()),
                             ].into_iter().filter(|g| !g.1.is_empty()).collect();
                             let none = groups.is_empty();
+                            let local_other: Vec<(Att, String, String)> = lf.into_iter().filter(|x| x.0.kind != "IMAGE").collect();
                             view! {
                                 {groups.into_iter().map(|(label, items)| { let media = media.clone(); view! {
                                     <div class="px-4 pt-4 flex flex-col gap-1.5">
                                         <p class="text-xs leading-[1.3] font-semibold text-muted">{label}</p>
                                         <div class="grid grid-cols-3 gap-1.5">
-                                            {items.into_iter().map(|m| { let media = media.clone(); let a = media.iter().find(|x| x.id == m.id).cloned().unwrap();
-                                                view! { <button on:click=move |_| open_image.run((a.clone(), media.clone())) class="aspect-square rounded-md overflow-hidden bg-surface-2" aria-label=format!("Open {}", m.name)>
-                                                    <img src=file_url(&m.id, false) alt=m.name.clone() loading="lazy" class="size-full object-cover" /></button> } }).collect_view()}
+                                            {items.into_iter().map(|(a, _)| { let media = media.clone(); let a2 = a.clone();
+                                                view! { <button on:click=move |_| open_image.run((a2.clone(), media.clone())) class="aspect-square rounded-md overflow-hidden bg-surface-2" aria-label=format!("Open {}", a.name)>
+                                                    <img src=crate::e2ee_ui::att_src(&a, false) alt=a.name.clone() loading="lazy" class="size-full object-cover" /></button> } }).collect_view()}
                                         </div>
                                     </div>
                                 } }).collect_view()}
                                 {none.then(|| view! { <p class="px-4 pt-4 text-xs text-muted">"No photos shared yet."</p> })}
                                 <div class="px-4 pt-5 flex flex-col gap-2.5">
                                     <p class="text-xs leading-[1.3] font-semibold text-muted">"Recent files"</p>
-                                    {if d.files.is_empty() { view! { <p class="text-xs text-muted">"No files shared yet."</p> }.into_any() } else { file_rows(d.files.iter().take(3).cloned().collect()).into_any() }}
+                                    {if d.files.is_empty() && local_other.is_empty() { view! { <p class="text-xs text-muted">"No files shared yet."</p> }.into_any() } else {
+                                        let n = 3usize.saturating_sub(local_other.len().min(3));
+                                        view! { {local_file_rows(local_other.into_iter().take(3).collect())}{file_rows(d.files.iter().take(n).cloned().collect())} }.into_any() }}
                                 </div>
                                 {d.storage.map(|s| view! { <p class="px-4 pt-5 text-xs leading-[1.5] text-muted">{format!("Workspace storage · {} of {}", fmt_bytes(s.used), fmt_bytes(s.quota))}</p> })}
                             }.into_any()
                         }
-                        "files" => view! { <div class="px-4 pt-4 flex flex-col gap-2.5">
-                            {if d.files.is_empty() { view! { <p class="text-xs text-muted">"No files shared yet."</p> }.into_any() } else { file_rows(d.files.clone()).into_any() }}
-                        </div> }.into_any(),
+                        "files" => { let lo: Vec<(Att, String, String)> = local_list().into_iter().filter(|x| x.0.kind != "IMAGE").collect(); view! { <div class="px-4 pt-4 flex flex-col gap-2.5">
+                            {if d.files.is_empty() && lo.is_empty() { view! { <p class="text-xs text-muted">"No files shared yet."</p> }.into_any() } else { view! { {local_file_rows(lo)}{file_rows(d.files.clone())} }.into_any() }}
+                        </div> }.into_any() },
                         _ => view! { <div class="px-4 pt-4 flex flex-col gap-2.5">
                             {d.links.iter().map(|l| view! {
                                 <a href=l.url.clone() target="_blank" rel="noreferrer noopener" class="flex items-center gap-2.5 rounded hover:bg-surface-2 -mx-1 px-1 py-0.5">
@@ -864,8 +929,16 @@ struct Hit { id: String, body: String, created_at: String, author: HitAuthor, ch
 
 /// Search from the chat list (chats by name + messages everywhere) or the header (messages in this chat only).
 #[component]
-pub fn SearchDialog(close: Callback<()>, chats: Option<Vec<NavItem>>, scope: Option<(String, String)>) -> impl IntoView {
+pub fn SearchDialog(close: Callback<()>, chats: Option<Vec<NavItem>>, scope: Option<(String, String)>, #[prop(optional)] known: Vec<NavItem>) -> impl IntoView {
     let q = RwSignal::new(String::new());
+    // Encrypted messages: matched on this device (the server only has their ciphertext), in chats still listed.
+    let known = StoredValue::new(known);
+    let local_hits = move |text: &str, sid: Option<&str>| -> Vec<Hit> {
+        crate::e2ee::index_search(text, sid, 30).into_iter().filter_map(|e| known.with_value(|k| k.iter().find(|n| n.id == e.c).map(|n| Hit {
+            href: format!("/chat/{}", e.c), id: e.id, body: e.t, created_at: e.at, author: HitAuthor { name: e.a },
+            channel: HitChannel { name: n.name.clone(), is_direct: n.is_direct },
+        }))).collect()
+    };
     let res = RwSignal::new(Vec::<Hit>::new());
     let pending = RwSignal::new(false);
     let seq = StoredValue::new(0u32);
@@ -879,9 +952,14 @@ pub fn SearchDialog(close: Callback<()>, chats: Option<Vec<NavItem>>, scope: Opt
             if seq.try_get_value() != Some(mine) { return; }
             pending.try_set(true);
             spawn_local(async move {
-                let url = format!("/api/chat/search?q={}{}", js_sys::encode_uri_component(&text), sid.map(|s| format!("&channel={s}")).unwrap_or_default());
-                let r = api::get::<Vec<Hit>>(&url).await.unwrap_or_default();
-                if seq.try_get_value() == Some(mine) { res.try_set(r); pending.try_set(false); }
+                let url = format!("/api/chat/search?q={}{}", js_sys::encode_uri_component(&text), sid.as_ref().map(|s| format!("&channel={s}")).unwrap_or_default());
+                let mut r = api::get::<Vec<Hit>>(&url).await.unwrap_or_default();
+                if seq.try_get_value() != Some(mine) { return; }
+                for h in local_hits(&text, sid.as_deref()) { if !r.iter().any(|x| x.id == h.id) { r.push(h); } }
+                r.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                r.truncate(50);
+                res.try_set(r);
+                pending.try_set(false);
             });
         }, std::time::Duration::from_millis(250));
     });
@@ -896,6 +974,7 @@ pub fn SearchDialog(close: Callback<()>, chats: Option<Vec<NavItem>>, scope: Opt
                 <div class="p-3 border-b border-line flex items-center gap-2"><Svg html=ic(ci::SEARCH_FILL, "size-4 text-subtle") />
                     <input autofocus class="flex-1 outline-none text-sm bg-transparent" placeholder=placeholder prop:value=q on:input=move |e| q.set(event_target_value(&e)) />
                 </div>
+                <p class="px-4 pt-2 text-xs text-faint flex items-center gap-1" data-local-search=""><Svg html=ic(ci::LOCK_FILL, "size-3 text-subtle shrink-0") />"Encrypted messages are searched on this device"</p>
                 <ul class="max-h-96 overflow-y-auto">
                     {move || {
                         let term = q.get().trim().to_lowercase();

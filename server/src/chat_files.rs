@@ -2,8 +2,8 @@
 //! Files are untrusted: the type comes from magic bytes against an allow-list (never the browser's Content-Type or
 //! the extension alone), sizes are capped, and bytes live outside the web root under random keys (.data/uploads,
 //! shared with the Next app and contract branding). Unsent uploads are visible to their uploader only.
-use crate::chat::{can_access, guard, iso, valid_id};
-use crate::{auth::Me, util, ApiError, ApiResult, Shared};
+use crate::chat::{can_access, guard, iso, valid_id, ChatMe};
+use crate::{util, ApiError, ApiResult, Shared};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -88,10 +88,15 @@ fn err(status: StatusCode, m: &str) -> ApiError { ApiError(status, m.into()) }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UploadQ { channel_id: Option<String> }
+pub struct UploadQ {
+    channel_id: Option<String>,
+    /// An end-to-end encrypted file: the browser encrypted it (AES-GCM, key inside the message), so its type can't be
+    /// checked here. It is stored as opaque bytes and only ever served as a download (never inline).
+    e2ee: Option<String>,
+}
 
 /// POST /chat/upload?channelId=…: the raw file as the body. Members of the channel only, same-origin only.
-pub async fn upload(State(state): State<Shared>, me: Me, headers: HeaderMap, Query(q): Query<UploadQ>, body: Bytes) -> Result<Response, ApiError> {
+pub async fn upload(State(state): State<Shared>, ChatMe(me): ChatMe, headers: HeaderMap, Query(q): Query<UploadQ>, body: Bytes) -> Result<Response, ApiError> {
     let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
     let cross_origin = match (h("origin"), h("host")) { (Some(o), Some(host)) => o.split_once("://").map(|x| x.1) != Some(host), _ => false };
     if h("sec-fetch-site").is_some_and(|s| s != "same-origin") || cross_origin { return Err(err(StatusCode::FORBIDDEN, "Cross-site upload refused")); }
@@ -105,7 +110,9 @@ pub async fn upload(State(state): State<Shared>, me: Me, headers: HeaderMap, Que
     let max = max_upload();
     if body.len() > max { return Err(err(StatusCode::PAYLOAD_TOO_LARGE, &format!("Files can be up to {} MB.", max / 1048576))); }
     if body.is_empty() { return Err(ApiError::bad("That file is empty.")); }
-    let Some((mime, kind, ext)) = detect_type(&body, &raw_name) else {
+    let encrypted = q.e2ee.as_deref() == Some("1");
+    let typed = if encrypted { Some(("application/octet-stream", "FILE", "bin".to_string())) } else { detect_type(&body, &raw_name) };
+    let Some((mime, kind, ext)) = typed else {
         return Err(err(StatusCode::UNSUPPORTED_MEDIA_TYPE, "That file type isn’t allowed. Send images (PNG, JPG, GIF, WebP), PDF, Word, Excel, PowerPoint, ZIP, CSV or text files."));
     };
     let mut duration: Option<i32> = None;
@@ -129,7 +136,7 @@ pub async fn upload(State(state): State<Shared>, me: Me, headers: HeaderMap, Que
     })?;
     use sha2::{Digest, Sha256};
     let sha: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
-    let name = crate::contracts::branding::clean_filename(&raw_name, &ext);
+    let name = if encrypted { "encrypted.bin".to_string() } else { crate::contracts::branding::clean_filename(&raw_name, &ext) };
     let id = util::new_id();
     sqlx::query(
         r#"insert into "Attachment" (id, "channelId", "messageId", "uploaderId", name, mime, kind, "durationSec", size, sha256, "storageKey", "createdAt")
@@ -151,7 +158,7 @@ fn content_disposition(kind: &str, name: &str) -> String {
 pub struct FileQ { download: Option<String> }
 
 /// GET /chat/files/{id}: members of the channel only. Images and voice messages inline, everything else downloads.
-pub async fn file(State(state): State<Shared>, me: Me, headers: HeaderMap, Path(id): Path<String>, Query(q): Query<FileQ>) -> Result<Response, ApiError> {
+pub async fn file(State(state): State<Shared>, ChatMe(me): ChatMe, headers: HeaderMap, Path(id): Path<String>, Query(q): Query<FileQ>) -> Result<Response, ApiError> {
     let nf = || ApiError::not_found("Not found");
     if !valid_id(&id) || !crate::chat::chat_on(&state.db).await? { return Err(nf()); }
     type Row = (String, Option<String>, String, String, String, String, String, Option<NaiveDateTime>);
@@ -199,11 +206,13 @@ fn map(hs: Vec<(header::HeaderName, String)>) -> HeaderMap {
 }
 
 /// GET /chat/channels/{id}/files (channelFiles): photos, files and links shared in the chat.
-pub async fn files(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
+pub async fn files(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>) -> ApiResult<Value> {
     guard(&state).await?;
     let db = &state.db;
     can_access(db, &me, &id).await?.ok_or_else(|| ApiError::not_found("Channel not found"))?;
-    const LIVE: &str = r#"from "Attachment" a join "Message" m on m.id = a."messageId" join "User" u on u.id = m."authorId" where a."channelId" = $1 and m."deletedAt" is null"#;
+    // Encrypted files are listed in the chat only: their names and types are inside the encrypted message.
+    const LIVE: &str = r#"from "Attachment" a join "Message" m on m.id = a."messageId" join "User" u on u.id = m."authorId" where a."channelId" = $1 and m."deletedAt" is null
+        and not exists(select 1 from "E2eeMessage" e where e."messageId" = m.id)"#;
     let media: Vec<(String, String, i32, NaiveDateTime)> =
         sqlx::query_as(&format!(r#"select a.id, a.name, a.size, a."createdAt" {LIVE} and a.kind = 'IMAGE' order by a."createdAt" desc limit 60"#)).bind(&id).fetch_all(db).await?;
     let files: Vec<(String, String, String, i32, NaiveDateTime, String)> =

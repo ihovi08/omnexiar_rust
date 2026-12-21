@@ -15,15 +15,17 @@ use serde_json::{json, Value};
 /// Pages a client may open (lib/client-paths.ts, the ported ones plus the account and signing pages).
 pub fn client_page(path: &str) -> bool {
     path == "/dashboard" || path == "/boards" || path == "/invoices" || path == "/contracts" || path == "/account" || path.starts_with("/sign/")
+        // === e2ee === client chat (their shared channels and DMs with the team)
+        || path == "/chat" || (path.starts_with("/chat/") && path.matches('/').count() == 2)
         || (path.starts_with("/boards/") && path != "/boards/portfolio" && path.matches('/').count() == 2)
         || crate::pages_shared::client_path(path)
 }
 
-/// Client nav, in order: Overview, Boards, Chat, Notes, Invoices, Contracts, Shared (Chat isn't in the Rust build
-/// yet, so it's left out rather than linking to a staff page).
-pub const CLIENT_NAV: [(&str, &str, &str); 6] = [
+/// Client nav, in order: Overview, Boards, Chat, Notes, Invoices, Contracts, Shared.
+pub const CLIENT_NAV: [(&str, &str, &str); 7] = [
     ("Overview", "/dashboard", crate::icons::NAV_OVERVIEW),
     ("Boards", "/boards", crate::icons::NAV_BOARDS),
+    ("Chat", "/chat", crate::icons::NAV_CHAT),
     ("Notes", "/notes", crate::icons::NAV_NOTES),
     ("Invoices", "/invoices", crate::icons::NAV_FINANCE),
     ("Contracts", "/contracts", crate::icons::NAV_CONTRACTS),

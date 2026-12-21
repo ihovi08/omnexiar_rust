@@ -579,7 +579,7 @@ async fn chat_create(State(state): State<Shared>, u: V1, b: Bytes) -> R {
     let b = body(&b, 65_536)?;
     let mut v = json!({ "name": b.get("name").and_then(Value::as_str).unwrap_or(""), "isPrivate": b.get("isPrivate") == Some(&Value::Bool(true)) });
     if let Some(t) = b.get("topic").and_then(Value::as_str).filter(|t| !t.is_empty()) { v["topic"] = json!(t); }
-    let r = crate::chat::create_channel(State(state), u.me, de(v)?).await?;
+    let r = crate::chat::create_channel(State(state), crate::chat::ChatMe(u.me), de(v)?).await?;
     out(json!({ "channelId": r.0.get("id").cloned().unwrap_or(Value::Null) }))
 }
 
@@ -587,7 +587,7 @@ async fn chat_direct(State(state): State<Shared>, u: V1, b: Bytes) -> R {
     let user = need(&body(&b, 65_536)?, "userId")?;
     let known: Option<(String,)> = sqlx::query_as(r#"select id from "User" where id = $1 and active"#).bind(&user).fetch_optional(&state.db).await?;
     if known.is_none() { return Err(V1Err::bad("Unknown user")); }
-    let r = crate::chat::direct(State(state), u.me, de(json!({ "userId": user }))?).await?;
+    let r = crate::chat::direct(State(state), crate::chat::ChatMe(u.me), de(json!({ "userId": user }))?).await?;
     out(json!({ "channelId": r.0.get("id").cloned().unwrap_or(Value::Null) }))
 }
 
@@ -604,20 +604,20 @@ async fn chat_send(State(state): State<Shared>, u: V1, Path(id): Path<String>, b
         if !matches!(&row, Some((c, None)) if *c == id) { return Err(V1Err::bad("That thread no longer exists.")); }
         v["parentId"] = json!(p);
     }
-    let msg = crate::chat::send(State(state), u.me, Path(id), de(v)?).await?.0;
+    let msg = crate::chat::send(State(state), crate::chat::ChatMe(u.me), Path(id), de(v)?).await?.0;
     out(json!({ "message": reads::next_message(msg) }))
 }
 
-async fn chat_read(State(state): State<Shared>, u: V1, Path(id): Path<String>) -> R { ok_of(crate::chat::read(State(state), u.me, Path(id)).await) }
+async fn chat_read(State(state): State<Shared>, u: V1, Path(id): Path<String>) -> R { ok_of(crate::chat::read(State(state), crate::chat::ChatMe(u.me), Path(id)).await) }
 
 async fn chat_search(State(state): State<Shared>, u: V1, Query(q): Query<HashMap<String, String>>) -> R {
     let term = q.get("q").cloned().unwrap_or_default();
-    let r = crate::chat::search(State(state), u.me, Query(serde_json::from_value(json!({ "q": term })).map_err(|_| V1Err::bad("Invalid input"))?)).await?;
+    let r = crate::chat::search(State(state), crate::chat::ChatMe(u.me), Query(serde_json::from_value(json!({ "q": term })).map_err(|_| V1Err::bad("Invalid input"))?)).await?;
     out(json!({ "results": r.0 }))
 }
 
 async fn chat_thread(State(state): State<Shared>, u: V1, Path(id): Path<String>) -> R {
-    match crate::chat::thread(State(state), u.me, Path(id)).await {
+    match crate::chat::thread(State(state), crate::chat::ChatMe(u.me), Path(id)).await {
         Ok(Json(Value::Null)) => Err(V1Err::not_found()),
         Ok(Json(mut v)) => {
             if let Some(p) = v.get_mut("parent") { *p = reads::next_message(p.take()); }

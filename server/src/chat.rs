@@ -83,6 +83,37 @@ fn typing_now(channel: &str, me: &str) -> Vec<Value> {
     l.typing.iter().filter(|((c, u), _)| c == channel && u != me).map(|((_, u), (n, _))| json!({ "userId": u, "name": n })).collect()
 }
 
+// ───────────── Who is chatting: staff, or a client-portal account ─────────────
+
+/// The person using chat: a staff user, or a client-portal account (role "CLIENT") whose organisation still has
+/// access. Clients get the same handlers with the client rules of chat-access.ts (can_access, visible_sql, direct).
+pub struct ChatMe(pub Me);
+impl axum::extract::FromRequestParts<Shared> for ChatMe {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, state: &Shared) -> Result<Self, ApiError> {
+        match Me::from_request_parts(parts, state).await {
+            Ok(m) => Ok(ChatMe(m)),
+            Err(e) => match crate::auth::client_from(&parts.headers, state).await {
+                Ok(c) => Ok(ChatMe(Me { id: c.id, name: c.name, role: "CLIENT".into(), title: c.title })),
+                Err(_) => Err(e),
+            },
+        }
+    }
+}
+
+/// A client account's organisation.
+pub async fn client_org(db: &sqlx::PgPool, uid: &str) -> Result<Option<String>, ApiError> {
+    let row: Option<(Option<String>,)> = sqlx::query_as(r#"select "clientOrgId" from "User" where id = $1 and role = 'CLIENT'"#).bind(uid).fetch_optional(db).await?;
+    Ok(row.and_then(|r| r.0))
+}
+
+/// Client rule: their own chats and their organisation's shared (non-DM) channels, never another organisation's.
+fn client_may(ch: &Ch, org: Option<&str>) -> bool {
+    let Some(org) = org else { return false };
+    if ch.client_org_id.as_deref().is_some_and(|o| o != org) { return false; }
+    ch.member || (!ch.is_direct && ch.client_org_id.as_deref() == Some(org))
+}
+
 // ───────────── Access (chat-access.ts) ─────────────
 
 #[derive(sqlx::FromRow, Clone)]
@@ -126,6 +157,10 @@ pub async fn has_client(db: &sqlx::PgPool, channel: &str) -> Result<bool, ApiErr
 pub async fn can_access(db: &sqlx::PgPool, me: &Me, id: &str) -> Result<Option<Ch>, ApiError> {
     if !valid_id(id) { return Ok(None); }
     let Some(ch) = load_ch(db, id, &me.id).await? else { return Ok(None) };
+    if me.role == "CLIENT" {
+        let org = client_org(db, &me.id).await?;
+        return Ok(client_may(&ch, org.as_deref()).then_some(ch));
+    }
     if !(ch.is_private || ch.is_direct) || ch.member { return Ok(Some(ch)); }
     if me.role == "ADMIN" && !ch.is_direct && has_client(db, &ch.id).await? { return Ok(Some(ch)); }
     Ok(None)
@@ -165,6 +200,15 @@ const VISIBLE: &str = r#"((not c."isPrivate" and not c."isDirect")
     or exists(select 1 from "ChannelMember" vm where vm."channelId" = c.id and vm."userId" = $1)
     or ($2 and not c."isDirect" and (c."clientOrgId" is not null
         or exists(select 1 from "ChannelMember" cm join "User" cu on cu.id = cm."userId" where cm."channelId" = c.id and cu.role = 'CLIENT'))))"#;
+/// The same for a client account (visibleChannelsWhere for clients): $1 = the user, $2 = their organisation.
+const CLIENT_VISIBLE: &str = r#"((c."clientOrgId" = $2 and not c."isDirect")
+    or (exists(select 1 from "ChannelMember" vm where vm."channelId" = c.id and vm."userId" = $1) and (c."clientOrgId" is null or c."clientOrgId" = $2)))"#;
+fn visible_sql(me: &Me) -> &'static str { if me.role == "CLIENT" { CLIENT_VISIBLE } else { VISIBLE } }
+/// The value for $2 in visible_sql: whether the staff user is an owner, or the client's organisation.
+enum Second { Owner(bool), Org(String) }
+async fn second(db: &sqlx::PgPool, me: &Me) -> Result<Second, ApiError> {
+    Ok(if me.role == "CLIENT" { Second::Org(client_org(db, &me.id).await?.unwrap_or_default()) } else { Second::Owner(me.role == "ADMIN") })
+}
 
 /// Company.chatEnabled: switched off, /chat is not found and every chat action refuses.
 pub async fn chat_on(db: &sqlx::PgPool) -> Result<bool, ApiError> {
@@ -209,10 +253,13 @@ pub async fn messages_by_ids(db: &sqlx::PgPool, ids: &[String]) -> Result<Vec<Va
     .bind(ids)
     .fetch_all(db)
     .await?;
+    // Encrypted messages: ciphertext, sender device, Megolm session, expiry and delivery receipts (e2ee_chat.rs).
+    let mut ciphers = crate::e2ee_chat::ciphers(db, ids).await?;
     Ok(rows
         .into_iter()
         .map(|r| {
             let id = r.0;
+            let cipher = ciphers.remove(&id);
             let rx: Vec<Value> = reactions.iter().filter(|x| x.0 == id).map(|x| json!({ "emoji": x.1, "userId": x.2 })).collect();
             let att: Vec<Value> = files.iter().filter(|x| x.0 == id).map(|x| json!({ "id": x.1, "name": x.2, "mime": x.3, "kind": x.4, "size": x.5, "durationSec": x.6 })).collect();
             json!({
@@ -220,8 +267,11 @@ pub async fn messages_by_ids(db: &sqlx::PgPool, ids: &[String]) -> Result<Vec<Va
                 "parentId": r.6, "refKind": r.7, "refId": r.8,
                 "author": { "id": r.9, "name": r.10, "avatarColor": r.11 },
                 "reactions": rx, "replies": r.12, "attachments": att,
+                "encrypted": cipher.is_some(),
+                "e2ee": cipher,
             })
         })
+        .map(crate::e2ee_chat::lift)
         .collect())
 }
 
@@ -265,15 +315,19 @@ async fn nav(db: &sqlx::PgPool, me: &Me, open: Option<&str>) -> Result<Vec<Value
            left join "ChannelMember" m on m."channelId" = c.id and m."userId" = $1
            left join lateral (select u.id, u.name, u."avatarColor" from "ChannelMember" om join "User" u on u.id = om."userId"
               where c."isDirect" and om."channelId" = c.id order by (om."userId" = $1), u.name limit 1) o on true
-           where {VISIBLE} order by c."createdAt""#
+           where {} order by c."createdAt""#,
+        visible_sql(me)
     );
-    let rows: Vec<NavRow> = sqlx::query_as(&sql).bind(&me.id).bind(me.role == "ADMIN").fetch_all(db).await?;
+    let q = sqlx::query_as(&sql).bind(&me.id);
+    let rows: Vec<NavRow> = match second(db, me).await? { Second::Owner(b) => q.bind(b).fetch_all(db).await?, Second::Org(o) => q.bind(o).fetch_all(db).await? };
     let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
-    let last: Vec<(String, String, String, Option<String>, NaiveDateTime, String, String, Option<String>, Option<String>)> = sqlx::query_as(
+    type Last = (String, String, String, Option<String>, NaiveDateTime, String, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
+    let last: Vec<Last> = sqlx::query_as(
         r#"select distinct on (x."channelId") x."channelId", x.id, x.body, x."refKind", x."createdAt", u.id, u.name,
            (select a.kind from "Attachment" a where a."messageId" = x.id order by a."createdAt" limit 1),
-           (select a.name from "Attachment" a where a."messageId" = x.id order by a."createdAt" limit 1)
-           from "Message" x join "User" u on u.id = x."authorId"
+           (select a.name from "Attachment" a where a."messageId" = x.id order by a."createdAt" limit 1),
+           e.ciphertext, e."senderKey", e."sessionId", e."deviceId"
+           from "Message" x join "User" u on u.id = x."authorId" left join "E2eeMessage" e on e."messageId" = x.id
            where x."channelId" = any($1) and x."parentId" is null and x."deletedAt" is null
            order by x."channelId", x."createdAt" desc"#,
     )
@@ -286,8 +340,10 @@ async fn nav(db: &sqlx::PgPool, me: &Me, open: Option<&str>) -> Result<Vec<Value
             let always = is_general(&r.1, r.2);
             let preview = last.iter().find(|l| l.0 == r.0).map(|l| {
                 let body = if l.2.is_empty() { l.3.as_deref().map(ref_fallback).unwrap_or("").to_string() } else { l.2.clone() };
+                // An encrypted message's preview is decrypted in the browser (`e2ee`); the server has no text for it.
+                let e2ee = l.9.as_ref().map(|c| json!({ "ciphertext": c, "senderKey": l.10, "sessionId": l.11, "deviceId": l.12 }));
                 json!({ "id": l.1, "author": l.6, "authorId": l.5, "body": body, "at": iso(l.4),
-                        "attachment": l.7.as_ref().map(|k| json!({ "kind": k, "name": l.8 })) })
+                        "attachment": if e2ee.is_some() { None } else { l.7.as_ref().map(|k| json!({ "kind": k, "name": l.8 })) }, "e2ee": e2ee })
             });
             json!({
                 "id": r.0, "name": if r.2 { r.9.clone().unwrap_or_else(|| "Direct message".into()) } else { r.1.clone() },
@@ -307,16 +363,22 @@ pub async fn nav_items(db: &sqlx::PgPool, me: &Me) -> Result<Vec<Value>, ApiErro
 pub struct NavQ { open: Option<String> }
 
 /// GET /chat/nav: the chat list and who is online (polled while a chat is open).
-pub async fn nav_list(State(state): State<Shared>, me: Me, Query(q): Query<NavQ>) -> ApiResult<Value> {
+pub async fn nav_list(State(state): State<Shared>, ChatMe(me): ChatMe, Query(q): Query<NavQ>) -> ApiResult<Value> {
     guard(&state).await?;
     touch(&me.id);
     Ok(Json(json!({ "nav": nav(&state.db, &me, q.open.as_deref()).await?, "online": online_ids() })))
 }
 
 /// GET /chat: the chat to open first (the first channel; #announcements is created when there is none).
-pub async fn index(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
+pub async fn index(State(state): State<Shared>, ChatMe(me): ChatMe) -> ApiResult<Value> {
     guard(&state).await?;
     rename_general(&state.db).await?;
+    // A client opens their first chat (pinned first, then the latest); they never create #announcements.
+    if me.role == "CLIENT" {
+        let list = nav(&state.db, &me, None).await?;
+        let pick = list.iter().find(|n| n["pinned"] == true).or(list.first()).and_then(|n| n["id"].as_str().map(String::from));
+        return match pick { Some(id) => Ok(Json(json!({ "id": id }))), None => Err(ApiError::not_found("No chats yet")) };
+    }
     let first: Option<(String,)> = sqlx::query_as(
         r#"select c.id from "Channel" c where not c."isDirect" and (not c."isPrivate" or exists(select 1 from "ChannelMember" m where m."channelId" = c.id and m."userId" = $1))
            order by c."createdAt" limit 1"#,
@@ -369,7 +431,7 @@ async fn mark_read(db: &sqlx::PgPool, channel: &str, uid: &str) -> Result<(), Ap
 }
 
 /// GET /chat/channels/{id}: everything the messenger needs. Opening a public channel joins it; opening reads it.
-pub async fn page(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
+pub async fn page(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>) -> ApiResult<Value> {
     guard(&state).await?;
     rename_general(&state.db).await?;
     let db = &state.db;
@@ -384,7 +446,14 @@ pub async fn page(State(state): State<Shared>, me: Me, Path(id): Path<String>) -
     }
     let members = member_list(db, &id).await?;
     let messages = window(db, &id, None).await?;
-    let staff: Vec<(String, String, String)> = sqlx::query_as(r#"select id, name, "avatarColor" from "User" where role <> 'CLIENT' and active order by name"#).fetch_all(db).await?;
+    // A client sees (and can mention or message) only the people in their chats and the owners and managers.
+    let staff: Vec<(String, String, String)> = if me.role == "CLIENT" {
+        sqlx::query_as(r#"select id, name, "avatarColor" from "User" where active and role in ('ADMIN', 'MANAGER')
+            or id in (select m."userId" from "ChannelMember" m join "User" u on u.id = m."userId" where m."channelId" = $1 and u.role <> 'CLIENT' and u.active) order by name"#)
+            .bind(&id).fetch_all(db).await?
+    } else {
+        sqlx::query_as(r#"select id, name, "avatarColor" from "User" where role <> 'CLIENT' and active order by name"#).fetch_all(db).await?
+    };
     let files = file_count(db, &id).await?;
     mark_read(db, &id, &me.id).await?;
     let contact = is_contact(&me.role);
@@ -414,6 +483,9 @@ pub async fn page(State(state): State<Shared>, me: Me, Path(id): Path<String>) -
         "othersReadAt": others_read_at(db, &id, &me.id).await?,
         "fileCount": files,
         "v": version(&id),
+        "canCreateChannel": me.role != "CLIENT",
+        "notices": crate::e2ee_chat::notices(db, &id).await?,
+        "timerSec": crate::e2ee_chat::timer(db, &id).await?,
     })))
 }
 
@@ -427,7 +499,7 @@ pub struct PollQ {
 /// GET /chat/channels/{id}/poll?v=…&from=…&thread=…: what changed since version `v`. Unchanged: only typing and "Seen".
 /// Changed: the messages from `from` (the oldest one on screen) on, the open thread, members and file count; it also
 /// marks the chat read, as the open chat does when a message arrives.
-pub async fn poll(State(state): State<Shared>, me: Me, Path(id): Path<String>, Query(q): Query<PollQ>) -> ApiResult<Value> {
+pub async fn poll(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>, Query(q): Query<PollQ>) -> ApiResult<Value> {
     guard(&state).await?;
     let db = &state.db;
     can_access(db, &me, &id).await?.ok_or_else(gone)?;
@@ -440,6 +512,8 @@ pub async fn poll(State(state): State<Shared>, me: Me, Path(id): Path<String>, Q
     out["messages"] = json!(window(db, &id, from).await?);
     out["fileCount"] = json!(file_count(db, &id).await?);
     out["members"] = json!(member_list(db, &id).await?.iter().map(|m| json!({ "id": m.0, "name": m.1, "avatarColor": m.2 })).collect::<Vec<_>>());
+    out["notices"] = json!(crate::e2ee_chat::notices(db, &id).await?);
+    out["timerSec"] = json!(crate::e2ee_chat::timer(db, &id).await?);
     if let Some(t) = q.thread.filter(|t| valid_id(t)) {
         let in_channel: Option<(String,)> = sqlx::query_as(r#"select id from "Message" where id = $1 and "channelId" = $2"#).bind(&t).bind(&id).fetch_optional(db).await?;
         if in_channel.is_some() { out["thread"] = thread_of(db, &t).await?; }
@@ -451,7 +525,7 @@ pub async fn poll(State(state): State<Shared>, me: Me, Path(id): Path<String>, Q
 pub struct OlderQ { before: String }
 
 /// GET /chat/channels/{id}/older?before=…: 50 more top-level messages (loadOlder).
-pub async fn older(State(state): State<Shared>, me: Me, Path(id): Path<String>, Query(q): Query<OlderQ>) -> ApiResult<Value> {
+pub async fn older(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>, Query(q): Query<OlderQ>) -> ApiResult<Value> {
     guard(&state).await?;
     can_access(&state.db, &me, &id).await?.ok_or_else(gone)?;
     let before = parse_iso(&q.before).ok_or_else(|| ApiError::bad("Bad date"))?;
@@ -460,7 +534,7 @@ pub async fn older(State(state): State<Shared>, me: Me, Path(id): Path<String>, 
 }
 
 /// GET /chat/threads/{id}: a message and its replies (loadThread).
-pub async fn thread(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
+pub async fn thread(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>) -> ApiResult<Value> {
     guard(&state).await?;
     if !valid_id(&id) { return Err(ApiError::not_found("Message not found")); }
     let row: Option<(String,)> = sqlx::query_as(r#"select "channelId" from "Message" where id = $1"#).bind(&id).fetch_optional(&state.db).await?;
@@ -482,16 +556,24 @@ pub struct SendIn {
     attachment_ids: Vec<String>,
     #[serde(rename = "ref")]
     card: Option<RefIn>,
+    /// An end-to-end encrypted message: the Megolm ciphertext (the body stays empty on the server).
+    #[serde(default)]
+    e2ee: Option<crate::e2ee_chat::CipherIn>,
+    /// Who an encrypted message mentions (the server can't read the text to find them).
+    #[serde(default)]
+    mentions: Vec<String>,
 }
 
 pub const MAX_ATTACHMENTS: usize = 10;
 
 /// POST /chat/channels/{id}/messages (message:send).
-pub async fn send(State(state): State<Shared>, me: Me, Path(id): Path<String>, Json(b): Json<SendIn>) -> ApiResult<Value> {
+pub async fn send(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>, Json(b): Json<SendIn>) -> ApiResult<Value> {
     guard(&state).await?;
     let db = &state.db;
     if util::hit(&format!("sock:msg:{}", me.id), 15, 10).is_err() { return Err(too_fast("You're sending messages too fast. Slow down a little.")); }
-    let body: String = b.body.unwrap_or_default().trim().chars().take(4000).collect();
+    let cipher = match b.e2ee { Some(c) => Some(c.checked()?), None => None };
+    let body: String = if cipher.is_some() { String::new() } else { b.body.unwrap_or_default().trim().chars().take(4000).collect() };
+    let mentions = b.mentions;
     let mut att: Vec<String> = vec![];
     for a in b.attachment_ids.into_iter().filter(|x| x.len() <= 40) { if !att.contains(&a) { att.push(a); } }
     if att.len() > MAX_ATTACHMENTS { return Err(ApiError::bad(format!("Attach up to {MAX_ATTACHMENTS} files per message."))); }
@@ -499,7 +581,7 @@ pub async fn send(State(state): State<Shared>, me: Me, Path(id): Path<String>, J
         (Some(k), Some(i)) if crate::chat_refs::is_ref_kind(&k) => Some((k, i)),
         _ => None,
     });
-    if body.is_empty() && att.is_empty() && card.is_none() { return Err(ApiError::bad("Write a message first.")); }
+    if body.is_empty() && att.is_empty() && card.is_none() && cipher.is_none() { return Err(ApiError::bad("Write a message first.")); }
     let ch = can_access(db, &me, &id).await?.ok_or_else(gone)?;
     if let Some((k, i)) = &card {
         if crate::chat_refs::resolve(db, &me, k, i).await?.is_none() { return Err(ApiError::bad("You can’t share that item, or it no longer exists.")); }
@@ -528,6 +610,7 @@ pub async fn send(State(state): State<Shared>, me: Me, Path(id): Path<String>, J
         sqlx::query(r#"update "Attachment" set "messageId" = $1 where id = any($2) and "uploaderId" = $3 and "channelId" = $4 and "messageId" is null"#)
             .bind(&mid).bind(&att).bind(&me.id).bind(&id).execute(&mut *tx).await?;
     }
+    if let Some(c) = &cipher { crate::e2ee_chat::store_cipher(&mut tx, &mid, &id, c, now).await?; }
     tx.commit().await?;
     bump(&id);
     live().lock().unwrap_or_else(|e| e.into_inner()).typing.remove(&(id.clone(), me.id.clone()));
@@ -541,16 +624,27 @@ pub async fn send(State(state): State<Shared>, me: Me, Path(id): Path<String>, J
     let place = if ch.is_direct { "a direct message".to_string() } else { format!("#{}", ch.name) };
     let first_kind = msg["attachments"].get(0).and_then(|a| a["kind"].as_str()).map(String::from);
     // Chat list previews and nav badges in every member's tabs (Socket.IO channel:activity); never for thread replies.
+    let encrypted = cipher.is_some();
     let activity = (parent.is_none()).then(|| json!({ "channelId": id, "fromId": me.id, "preview": {
         "id": mid, "author": me.name, "authorId": me.id, "at": msg["createdAt"],
         "body": if !body.is_empty() { body.clone() } else if let Some((k, _)) = &card { ref_fallback(k).into() } else { String::new() },
-        "attachment": msg["attachments"].get(0).map(|a| json!({ "kind": a["kind"], "name": a["name"] })),
+        "attachment": if encrypted { Value::Null } else { msg["attachments"].get(0).map(|a| json!({ "kind": a["kind"], "name": a["name"] })).unwrap_or(Value::Null) },
+        "e2ee": msg["e2ee"],
     } }));
     if let Some(a) = &activity { crate::live_hub::to_user(&me.id, "channel:activity", a.clone()); }
     for (uid, name, role, org) in members {
         if uid == me.id || !actor_access(db, &uid, &role, org.as_deref(), &id).await? { continue; }
         if let Some(a) = &activity { crate::live_hub::to_user(&uid, "channel:activity", a.clone()); }
         let href = format!("/chat/{id}");
+        // Encrypted: the server has no text, so notifications never carry it; mentions come from the sender's list.
+        if encrypted {
+            if mentions.contains(&uid) {
+                shared::notify(db, &[Some(uid)], shared::Notify { kind: "MENTION", title: format!("{} mentioned you in {place}", me.name), body: None, href, actor_name: Some(me.name.clone()) }, None).await?;
+            } else if ch.is_direct {
+                shared::notify(db, &[Some(uid)], shared::Notify { kind: "DM", title: format!("New message from {}", me.name), body: None, href, actor_name: Some(me.name.clone()) }, None).await?;
+            }
+            continue;
+        }
         if !body.is_empty() && body.contains(&format!("@{name}")) {
             shared::notify(db, &[Some(uid)], shared::Notify { kind: "MENTION", title: format!("{} mentioned you in {place}", me.name), body: Some(body.clone()), href, actor_name: Some(me.name.clone()) }, None).await?;
         } else if ch.is_direct {
@@ -564,7 +658,13 @@ pub async fn send(State(state): State<Shared>, me: Me, Path(id): Path<String>, J
 }
 
 #[derive(Deserialize)]
-pub struct EditIn { body: String }
+pub struct EditIn {
+    #[serde(default)]
+    body: String,
+    /// The edited text, encrypted (end-to-end encrypted messages are edited with new ciphertext).
+    #[serde(default)]
+    e2ee: Option<crate::e2ee_chat::CipherIn>,
+}
 
 async fn own_message(db: &sqlx::PgPool, me: &Me, id: &str) -> Result<(String, Option<NaiveDateTime>), ApiError> {
     let row: Option<(String, String, Option<NaiveDateTime>)> = if valid_id(id) {
@@ -576,25 +676,32 @@ async fn own_message(db: &sqlx::PgPool, me: &Me, id: &str) -> Result<(String, Op
 }
 
 /// POST /chat/messages/{id}/edit (message:edit): your own message, not deleted.
-pub async fn edit(State(state): State<Shared>, me: Me, Path(id): Path<String>, Json(b): Json<EditIn>) -> ApiResult<Value> {
+pub async fn edit(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>, Json(b): Json<EditIn>) -> ApiResult<Value> {
     guard(&state).await?;
     if util::hit(&format!("sock:edit:{}", me.id), 20, 10).is_err() { return Err(too_fast("Slow down a little.")); }
     let body: String = b.body.trim().chars().take(4000).collect();
     let (channel, deleted) = own_message(&state.db, &me, &id).await?;
-    if body.is_empty() || deleted.is_some() { return Err(ApiError::bad("Write a message first.")); }
-    sqlx::query(r#"update "Message" set body = $2, "editedAt" = $3 where id = $1"#).bind(&id).bind(&body).bind(util::now()).execute(&state.db).await?;
+    if deleted.is_some() { return Err(ApiError::bad("Write a message first.")); }
+    if let Some(c) = b.e2ee {
+        crate::e2ee_chat::edit_cipher(&state.db, &id, &c.checked()?).await?;
+    } else {
+        if body.is_empty() { return Err(ApiError::bad("Write a message first.")); }
+        if crate::e2ee_chat::is_encrypted(&state.db, &id).await? { return Err(ApiError::bad("This message is end-to-end encrypted. Edit it again from a browser with your keys.")); }
+        sqlx::query(r#"update "Message" set body = $2, "editedAt" = $3 where id = $1"#).bind(&id).bind(&body).bind(util::now()).execute(&state.db).await?;
+    }
     bump(&channel);
     Ok(Json(messages_by_ids(&state.db, &[id]).await?.pop().unwrap_or(Value::Null)))
 }
 
 /// POST /chat/messages/{id}/delete (message:delete): deleting a message deletes its files too.
-pub async fn delete_message(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
+pub async fn delete_message(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>) -> ApiResult<Value> {
     guard(&state).await?;
     if util::hit(&format!("sock:edit:{}", me.id), 20, 10).is_err() { return Err(too_fast("Slow down a little.")); }
     let (channel, _) = own_message(&state.db, &me, &id).await?;
     let keys: Vec<(String,)> = sqlx::query_as(r#"delete from "Attachment" where "messageId" = $1 returning "storageKey""#).bind(&id).fetch_all(&state.db).await?;
     crate::chat_files::remove_bytes(keys.into_iter().map(|k| k.0));
     sqlx::query(r#"update "Message" set body = '', "deletedAt" = $2 where id = $1"#).bind(&id).bind(util::now()).execute(&state.db).await?;
+    sqlx::query(r#"delete from "E2eeMessage" where "messageId" = $1"#).bind(&id).execute(&state.db).await?;
     bump(&channel);
     Ok(Json(messages_by_ids(&state.db, &[id]).await?.pop().unwrap_or(Value::Null)))
 }
@@ -603,7 +710,7 @@ pub async fn delete_message(State(state): State<Shared>, me: Me, Path(id): Path<
 pub struct ReactIn { emoji: String }
 
 /// POST /chat/messages/{id}/react (reaction:toggle).
-pub async fn react(State(state): State<Shared>, me: Me, Path(id): Path<String>, Json(b): Json<ReactIn>) -> ApiResult<Value> {
+pub async fn react(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>, Json(b): Json<ReactIn>) -> ApiResult<Value> {
     guard(&state).await?;
     if util::hit(&format!("sock:react:{}", me.id), 30, 10).is_err() { return Err(too_fast("Slow down a little.")); }
     if b.emoji.is_empty() || b.emoji.chars().count() > 4 { return Err(ApiError::bad("Pick an emoji")); }
@@ -619,7 +726,7 @@ pub async fn react(State(state): State<Shared>, me: Me, Path(id): Path<String>, 
 }
 
 /// POST /chat/channels/{id}/typing: "… is typing" for the others in the chat (3.5 seconds).
-pub async fn typing(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
+pub async fn typing(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>) -> ApiResult<Value> {
     if util::hit(&format!("sock:typing:{}", me.id), 10, 10).is_err() { return Ok(Json(json!({ "ok": false }))); }
     can_access(&state.db, &me, &id).await?.ok_or_else(gone)?;
     live().lock().unwrap_or_else(|e| e.into_inner()).typing.insert((id.clone(), me.id.clone()), (me.name.clone(), now_ms()));
@@ -628,7 +735,7 @@ pub async fn typing(State(state): State<Shared>, me: Me, Path(id): Path<String>)
 }
 
 /// POST /chat/channels/{id}/read (markRead).
-pub async fn read(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
+pub async fn read(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>) -> ApiResult<Value> {
     guard(&state).await?;
     mark_read(&state.db, &id, &me.id).await?;
     Ok(Json(json!({ "ok": true })))
@@ -638,7 +745,7 @@ pub async fn read(State(state): State<Shared>, me: Me, Path(id): Path<String>) -
 pub struct PinIn { pinned: bool }
 
 /// POST /chat/channels/{id}/pin (setPinned): your own list; #announcements is always pinned; never joins a channel.
-pub async fn pin(State(state): State<Shared>, me: Me, Path(id): Path<String>, Json(b): Json<PinIn>) -> ApiResult<Value> {
+pub async fn pin(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>, Json(b): Json<PinIn>) -> ApiResult<Value> {
     guard(&state).await?;
     let ch = can_access(&state.db, &me, &id).await?.ok_or_else(gone)?;
     if is_general(&ch.name, ch.is_direct) { return Ok(Json(json!({ "pinned": true }))); }
@@ -671,8 +778,9 @@ pub fn channel_name_problem(name: &str) -> Option<&'static str> {
 }
 
 /// POST /chat/channels (createChannel): staff only. Public channels include every staff member.
-pub async fn create_channel(State(state): State<Shared>, me: Me, Json(b): Json<NewChannel>) -> ApiResult<Value> {
+pub async fn create_channel(State(state): State<Shared>, ChatMe(me): ChatMe, Json(b): Json<NewChannel>) -> ApiResult<Value> {
     guard(&state).await?;
+    if me.role == "CLIENT" { return Err(ApiError::forbidden("Only your team can create channels.")); }
     let db = &state.db;
     let name = b.name.trim().to_lowercase();
     if let Some(p) = channel_name_problem(&name) { return Err(ApiError::bad(p)); }
@@ -715,7 +823,7 @@ pub async fn create_channel(State(state): State<Shared>, me: Me, Json(b): Json<N
 pub struct DirectIn { user_id: String }
 
 /// POST /chat/direct (openDirect): open or create the DM. Only owners and managers may DM a client.
-pub async fn direct(State(state): State<Shared>, me: Me, Json(b): Json<DirectIn>) -> ApiResult<Value> {
+pub async fn direct(State(state): State<Shared>, ChatMe(me): ChatMe, Json(b): Json<DirectIn>) -> ApiResult<Value> {
     guard(&state).await?;
     let db = &state.db;
     let other: Option<(String, bool, Option<String>)> = if valid_id(&b.user_id) {
@@ -725,6 +833,8 @@ pub async fn direct(State(state): State<Shared>, me: Me, Json(b): Json<DirectIn>
     let (role, active, org) = other.ok_or_else(not_found)?;
     if !active || b.user_id == me.id { return Err(not_found()); }
     if role == "CLIENT" && (!is_contact(&me.role) || org.is_none()) { return Err(not_found()); }
+    // Clients start direct messages only with owners and managers.
+    if me.role == "CLIENT" && !is_contact(&role) { return Err(not_found()); }
     let mut pair = [me.id.clone(), b.user_id.clone()];
     pair.sort();
     let name = format!("dm:{}", pair.join(":"));
@@ -743,7 +853,7 @@ pub async fn direct(State(state): State<Shared>, me: Me, Json(b): Json<DirectIn>
 }
 
 /// POST /chat/channels/{id}/delete (deleteChannel): its creator or an owner; never #announcements or a DM.
-pub async fn delete_channel(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
+pub async fn delete_channel(State(state): State<Shared>, ChatMe(me): ChatMe, Path(id): Path<String>) -> ApiResult<Value> {
     guard(&state).await?;
     let db = &state.db;
     let ch = can_access(db, &me, &id).await?.ok_or_else(gone)?;
@@ -855,7 +965,7 @@ pub fn like_pattern(term: &str) -> String {
 }
 
 /// GET /chat/search?q=…&channel=… (searchMessages): across your chats, or inside one chat.
-pub async fn search(State(state): State<Shared>, me: Me, Query(q): Query<SearchQ>) -> ApiResult<Value> {
+pub async fn search(State(state): State<Shared>, ChatMe(me): ChatMe, Query(q): Query<SearchQ>) -> ApiResult<Value> {
     guard(&state).await?;
     let db = &state.db;
     let term: String = q.q.trim().chars().take(100).collect();
@@ -863,10 +973,13 @@ pub async fn search(State(state): State<Shared>, me: Me, Query(q): Query<SearchQ
     if let Some(c) = &q.channel { can_access(db, &me, c).await?.ok_or_else(gone)?; }
     let sql = format!(
         r#"select x.id, x.body, x."createdAt", u.name, c.id, c.name, c."isDirect" from "Message" x join "User" u on u.id = x."authorId" join "Channel" c on c.id = x."channelId"
-           where x.body ilike $3 and x."deletedAt" is null and {VISIBLE} and ($4::text is null or x."channelId" = $4) order by x."createdAt" desc limit 30"#
+           where x.body ilike $3 and x."deletedAt" is null and {} and ($4::text is null or x."channelId" = $4) order by x."createdAt" desc limit 30"#,
+        visible_sql(&me)
     );
-    let rows: Vec<(String, String, NaiveDateTime, String, String, String, bool)> =
-        sqlx::query_as(&sql).bind(&me.id).bind(me.role == "ADMIN").bind(like_pattern(&term)).bind(&q.channel).fetch_all(db).await?;
+    // Encrypted messages keep an empty body on the server, so search never matches (or shows) their text.
+    let qq = sqlx::query_as(&sql).bind(&me.id);
+    let qq = match second(db, &me).await? { Second::Owner(b) => qq.bind(b), Second::Org(o) => qq.bind(o) };
+    let rows: Vec<(String, String, NaiveDateTime, String, String, String, bool)> = qq.bind(like_pattern(&term)).bind(&q.channel).fetch_all(db).await?;
     Ok(Json(json!(rows.iter().map(|r| json!({
         "id": r.0, "body": r.1, "createdAt": iso(r.2), "author": { "name": r.3 },
         "channel": { "id": r.4, "name": r.5, "isDirect": r.6 }, "href": format!("/chat/{}", r.4),

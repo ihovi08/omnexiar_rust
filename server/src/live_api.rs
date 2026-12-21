@@ -54,8 +54,12 @@ async fn allowed_rooms(state: &Shared, v: &Viewer, rooms: &str) -> Result<HashSe
         let Some((kind, id)) = room.split_once(':') else { continue };
         if !crate::chat::valid_id(id) { continue; }
         let pass = match (kind, v) {
-            // Clients can't open chat in the Rust build yet; their chats join nothing.
             ("channel", Viewer::Staff(me)) => crate::chat::chat_on(&state.db).await? && crate::chat::can_access(&state.db, me, id).await?.is_some(),
+            // === e2ee === clients chat too now (their own chats and their organisation's shared channels).
+            ("channel", Viewer::Client(c)) => {
+                let me = crate::auth::Me { id: c.id.clone(), name: c.name.clone(), role: "CLIENT".into(), title: c.title.clone() };
+                crate::chat::chat_on(&state.db).await? && crate::chat::can_access(&state.db, &me, id).await?.is_some()
+            }
             ("board", Viewer::Staff(me)) => match crate::boards::load_board(state, id).await? {
                 Some(b) => crate::boards::access(state, me, &b).await? != crate::boards::Access::None,
                 None => false,

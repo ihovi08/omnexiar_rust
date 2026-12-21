@@ -63,6 +63,10 @@ mod wise_ui;
 // === search ===
 mod search_icons;
 mod search_palette;
+// === e2ee ===
+mod e2ee;
+mod e2ee_js;
+mod e2ee_ui;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -172,6 +176,9 @@ fn App() -> impl IntoView {
 
 #[derive(Clone, Deserialize)]
 pub struct Me {
+    /// === e2ee === the person (their encryption keys are per person).
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     pub title: Option<String>,
     #[serde(default)]
@@ -276,11 +283,16 @@ fn Shell(children: Children) -> impl IntoView {
     let me = RwSignal::new(None::<Me>);
     provide_context(me);
     live_ui::shell_live();
+    e2ee_ui::shell_hooks(); // === e2ee ===
     mobile_shell::provide_shell_data();
     let menu = RwSignal::new(false);
     let now = RwSignal::new(0u32);
     spawn_local(async move {
-        if let Ok(m) = api::get::<Me>("/api/me").await { me.set(Some(m)); }
+        if let Ok(m) = api::get::<Me>("/api/me").await {
+            // === e2ee === this browser's encryption keys (once per session; the shell stays mounted).
+            if !m.id.is_empty() { let uid = m.id.clone(); spawn_local(async move { e2ee_ui::boot(&uid).await; }); }
+            me.set(Some(m));
+        }
     });
     let location = use_location();
     // The shell stays mounted across screens, so on each move (and once the account is known): access checks,
