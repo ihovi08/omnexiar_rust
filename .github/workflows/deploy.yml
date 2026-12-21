@@ -79,12 +79,17 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
           rustup default 1.100.1
           curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz | sudo tar -xz -C /usr/local/bin trunk
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends brotli zstd
           cd web && npm install --no-save --no-audit --no-fund postcss@8.5.33 tailwindcss@4.3.5 @tailwindcss/postcss@4.3.5
 
       - name: Build
         if: ${{ inputs.action != 'check' }}
         run: |
           (cd web && trunk build --release)
+          # Ready-compressed copies the server sends as they are (brotli, zstd, gzip), smallest first.
+          find web/dist -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' \) \
+            -exec brotli -q 11 -k -f {} \; -exec zstd -19 -q -k -f {} \; -exec gzip -9 -k -f {} \;
+          ls -l web/dist/*.wasm*
           cargo build --release --locked -p omnexiar-server
           mkdir -p release/web
           cp target/release/omnexiar-server release/

@@ -238,8 +238,14 @@ fn shell_data() -> ShellData {
     if let Ok(h) = set_interval_with_handle(load, std::time::Duration::from_secs(30)) { on_cleanup(move || h.clear()); }
     let ev = window_event_listener(leptos::ev::Custom::<web_sys::Event>::new("omx:timer"), move |_| load());
     on_cleanup(move || ev.remove());
+    // Timers started elsewhere (another tab, the phone, the API): re-read when the window comes back.
+    let focus = window_event_listener(leptos::ev::focus, move |_| load());
+    on_cleanup(move || focus.remove());
     d
 }
+
+/// The shell data (running timer, last task, approvals, unread…) the header timer and the phone bars share.
+pub fn shared_shell() -> RwSignal<Value> { shell_data().0 }
 
 fn me_signal() -> RwSignal<Option<Me>> { use_context::<RwSignal<Option<Me>>>().expect("the shell provides Me") }
 

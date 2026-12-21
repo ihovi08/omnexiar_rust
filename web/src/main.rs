@@ -66,7 +66,7 @@ mod search_palette;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::components::{ParentRoute, Redirect, Route, Router, Routes, A};
+use leptos_router::components::{Outlet, ParentRoute, Redirect, Route, Router, Routes, A};
 use leptos_router::hooks::{use_location, use_navigate};
 use leptos_router::path;
 use serde::Deserialize;
@@ -87,10 +87,7 @@ fn App() -> impl IntoView {
         <Router>
             <Routes fallback=|| view! { <Shell><NotPorted /></Shell> }>
                 <Route path=path!("/") view=|| view! { <Redirect path="/dashboard" /> } />
-                <Route path=path!("/dashboard") view=|| view! { <Shell><portal::ClientOr page="dashboard"><overview::Overview /></portal::ClientOr></Shell> } />
                 <Route path=path!("/dashboard/reports") view=overview::ReportsRedirect />
-                <Route path=path!("/boards") view=|| view! { <Shell><portal::ClientOr page="boards"><Redirect path="/projects" /></portal::ClientOr></Shell> } />
-                <Route path=path!("/invoices") view=|| view! { <Shell><portal::ClientOr page="invoices"><finance::bills::InvoicesRedirect /></portal::ClientOr></Shell> } />
                 <Route path=path!("/portal") view=portal::PortalRedirect />
                 <Route path=path!("/portal/*any") view=portal::PortalRedirect />
                 <Route path=path!("/login") view=Login />
@@ -98,69 +95,76 @@ fn App() -> impl IntoView {
                 <Route path=path!("/register") view=access_auth::RegisterPage />
                 <Route path=path!("/login/sso") view=access_auth::SsoPage />
                 <Route path=path!("/login/2fa") view=access_auth::TwoFactorPage />
-                <Route path=path!("/account") view=|| view! { <Shell><access_auth::ClientAccountPage /></Shell> } />
                 // === email ===
                 <Route path=path!("/forgot-password") view=email_auth::ForgotPassword />
                 <Route path=path!("/reset-password") view=email_auth::ResetPassword />
                 <Route path=path!("/verify") view=verify::VerifyPage />
                 <Route path=path!("/sign/:token") view=sign::SignPage />
-                <Route path=path!("/projects") view=|| view! { <Shell><projects::Projects /></Shell> } />
-                <Route path=path!("/boards/portfolio") view=|| view! { <Shell><portfolio::PortfolioPage /></Shell> } />
-                <Route path=path!("/boards/:id") view=|| view! { <Shell><portal::ClientOr page="board"><board::BoardPage /></portal::ClientOr></Shell> } />
-                <Route path=path!("/timesheet") view=|| view! { <Shell><times::TimesPage /></Shell> } />
-                <Route path=path!("/team") view=|| view! { <Shell><people::People /></Shell> } />
-                <Route path=path!("/team/clients") view=|| view! { <Shell><clients::ClientsPage /></Shell> } />
-                <Route path=path!("/team/subcontractors") view=|| view! { <Shell><subk::SubkPage /></Shell> } />
                 <Route path=path!("/team/planning") view=|| view! { <Redirect path="/timesheet?tab=planning&team=mine&view=months" /> } />
                 <Route path=path!("/times") view=|| view! { <Redirect path="/timesheet" /> } />
-                <ParentRoute path=path!("/notes") view=|| view! { <Shell><pages_shared::NotesOr><notes::Layout /></pages_shared::NotesOr></Shell> }>
-                    <Route path=path!("") view=notes::Home />
-                    <Route path=path!("trash") view=notes::Trash />
-                    <Route path=path!("updates") view=notes::Updates />
-                    <Route path=path!("templates") view=notes::Templates />
-                    <Route path=path!("s/:id") view=notes::SpaceView />
-                    <Route path=path!("p/:id") view=notes::PageView />
-                </ParentRoute>
-                <Route path=path!("/boards/:id/automations") view=|| view! { <Shell><automations::AutomationsPage /></Shell> } />
-                <Route path=path!("/contracts") view=|| view! { <Shell><portal::ClientOr page="contracts"><contracts::ContractsList /></portal::ClientOr></Shell> } />
-                <Route path=path!("/contracts/new") view=|| view! { <Shell><contracts::editor::NewContract /></Shell> } />
-                <Route path=path!("/contracts/bulk") view=|| view! { <Shell><contracts::bulk::BulkSendPage /></Shell> } />
-                <Route path=path!("/contracts/templates") view=|| view! { <Shell><contracts::templates::TemplatesPage /></Shell> } />
-                <Route path=path!("/contracts/:id/edit") view=|| view! { <Shell><contracts::editor::EditContract /></Shell> } />
-                <Route path=path!("/contracts/:id") view=|| view! { <Shell><contracts::ContractPage /></Shell> } />
-                <Route path=path!("/finance") view=|| view! { <Shell><finance::FinancePage /></Shell> } />
-                <Route path=path!("/finance/invoices/:id") view=|| view! { <Shell><finance::editor::InvoiceEditorPage /></Shell> } />
-                <Route path=path!("/expenses") view=|| view! { <Shell><finance::expenses::MyExpensesPage /></Shell> } />
-                <Route path=path!("/my-invoices") view=|| view! { <Shell><finance::bills::MyInvoicesPage /></Shell> } />
-                <Route path=path!("/chat") view=|| view! { <Shell><chat::ChatIndex /></Shell> } />
-                <Route path=path!("/chat/:id") view=|| view! { <Shell><chat::ChatRoute /></Shell> } />
-                <ParentRoute path=path!("/settings") view=|| view! { <Shell><settings::Layout /></Shell> }>
-                    <Route path=path!("") view=settings::Account />
-                    <Route path=path!("notifications") view=settings::Notifications />
-                    <Route path=path!("modules") view=settings_ws::Modules />
-                    <Route path=path!("integrations") view=settings_ws::Integrations />
-                    <Route path=path!("api") view=settings_ws::Api />
-                    <Route path=path!("roles") view=settings_ws::Roles />
-                    <Route path=path!("approvals") view=settings_ws::Approvals />
-                    <Route path=path!("time-tracking") view=settings_ws::TimeTracking />
-                    <Route path=path!("audit") view=settings_ws::Audit />
-                    <Route path=path!("setup") view=settings_ws::Setup />
-                    <Route path=path!("invoicing") view=settings_money::Invoicing />
-                    <Route path=path!("trading-names") view=settings_money::TradingNames />
-                    <Route path=path!("wise") view=settings_money::Wise />
-                </ParentRoute>
                 // === pages ===
-                <Route path=path!("/help") view=|| view! { <Shell><pages_help::HelpPage /></Shell> } />
-                <Route path=path!("/help/:slug") view=|| view! { <Shell><pages_help::HelpDocPage /></Shell> } />
-                <Route path=path!("/shared") view=|| view! { <Shell><pages_shared::ClientGate staff_to="/dashboard"><pages_shared::SharedPage /></pages_shared::ClientGate></Shell> } />
-                <Route path=path!("/shared/reports/:id") view=|| view! { <Shell><pages_shared::ClientGate staff_to="/timesheet?tab=reports&view=saved"><pages_shared::SharedReport /></pages_shared::ClientGate></Shell> } />
-                <Route path=path!("/shared/notes/:id") view=|| view! { <Shell><pages_shared::ClientGate staff_to="/notes"><pages_shared::SharedNote /></pages_shared::ClientGate></Shell> } />
-                <Route path=path!("/boards/:id/finances") view=|| view! { <Shell><pages_finances::FinancesPage /></Shell> } />
-                <Route path=path!("/contracts/:id/preview") view=|| view! { <Shell><pages_misc::ContractPreview /></Shell> } />
-                <Route path=path!("/invoices/:id") view=|| view! { <Shell><pages_misc::InvoicePage /></Shell> } />
                 // === mobile ===
                 // The phone More tab opens a sheet; /more only keeps old links working (app/(app)/more/page.tsx).
                 <Route path=path!("/more") view=|| view! { <Redirect path="/dashboard" /> } />
+                // Every signed-in screen shares one header, menu and phone bars: they stay mounted while only the
+                // screen below changes, so moving between screens doesn't reload the shell (account, inbox, timer…).
+                <ParentRoute path=path!("") view=ShellLayout>
+                    <Route path=path!("/dashboard") view=|| view! { <portal::ClientOr page="dashboard"><overview::Overview /></portal::ClientOr> } />
+                    <Route path=path!("/boards") view=|| view! { <portal::ClientOr page="boards"><Redirect path="/projects" /></portal::ClientOr> } />
+                    <Route path=path!("/invoices") view=|| view! { <portal::ClientOr page="invoices"><finance::bills::InvoicesRedirect /></portal::ClientOr> } />
+                    <Route path=path!("/account") view=|| view! { <access_auth::ClientAccountPage /> } />
+                    <Route path=path!("/projects") view=|| view! { <projects::Projects /> } />
+                    <Route path=path!("/boards/portfolio") view=|| view! { <portfolio::PortfolioPage /> } />
+                    <Route path=path!("/boards/:id") view=|| view! { <portal::ClientOr page="board"><board::BoardPage /></portal::ClientOr> } />
+                    <Route path=path!("/timesheet") view=|| view! { <times::TimesPage /> } />
+                    <Route path=path!("/team") view=|| view! { <people::People /> } />
+                    <Route path=path!("/team/clients") view=|| view! { <clients::ClientsPage /> } />
+                    <Route path=path!("/team/subcontractors") view=|| view! { <subk::SubkPage /> } />
+                    <ParentRoute path=path!("/notes") view=|| view! { <pages_shared::NotesOr><notes::Layout /></pages_shared::NotesOr> }>
+                        <Route path=path!("") view=notes::Home />
+                        <Route path=path!("trash") view=notes::Trash />
+                        <Route path=path!("updates") view=notes::Updates />
+                        <Route path=path!("templates") view=notes::Templates />
+                        <Route path=path!("s/:id") view=notes::SpaceView />
+                        <Route path=path!("p/:id") view=notes::PageView />
+                    </ParentRoute>
+                    <Route path=path!("/boards/:id/automations") view=|| view! { <automations::AutomationsPage /> } />
+                    <Route path=path!("/contracts") view=|| view! { <portal::ClientOr page="contracts"><contracts::ContractsList /></portal::ClientOr> } />
+                    <Route path=path!("/contracts/new") view=|| view! { <contracts::editor::NewContract /> } />
+                    <Route path=path!("/contracts/bulk") view=|| view! { <contracts::bulk::BulkSendPage /> } />
+                    <Route path=path!("/contracts/templates") view=|| view! { <contracts::templates::TemplatesPage /> } />
+                    <Route path=path!("/contracts/:id/edit") view=|| view! { <contracts::editor::EditContract /> } />
+                    <Route path=path!("/contracts/:id") view=|| view! { <contracts::ContractPage /> } />
+                    <Route path=path!("/finance") view=|| view! { <finance::FinancePage /> } />
+                    <Route path=path!("/finance/invoices/:id") view=|| view! { <finance::editor::InvoiceEditorPage /> } />
+                    <Route path=path!("/expenses") view=|| view! { <finance::expenses::MyExpensesPage /> } />
+                    <Route path=path!("/my-invoices") view=|| view! { <finance::bills::MyInvoicesPage /> } />
+                    <Route path=path!("/chat") view=|| view! { <chat::ChatIndex /> } />
+                    <Route path=path!("/chat/:id") view=|| view! { <chat::ChatRoute /> } />
+                    <ParentRoute path=path!("/settings") view=|| view! { <settings::Layout /> }>
+                        <Route path=path!("") view=settings::Account />
+                        <Route path=path!("notifications") view=settings::Notifications />
+                        <Route path=path!("modules") view=settings_ws::Modules />
+                        <Route path=path!("integrations") view=settings_ws::Integrations />
+                        <Route path=path!("api") view=settings_ws::Api />
+                        <Route path=path!("roles") view=settings_ws::Roles />
+                        <Route path=path!("approvals") view=settings_ws::Approvals />
+                        <Route path=path!("time-tracking") view=settings_ws::TimeTracking />
+                        <Route path=path!("audit") view=settings_ws::Audit />
+                        <Route path=path!("setup") view=settings_ws::Setup />
+                        <Route path=path!("invoicing") view=settings_money::Invoicing />
+                        <Route path=path!("trading-names") view=settings_money::TradingNames />
+                        <Route path=path!("wise") view=settings_money::Wise />
+                    </ParentRoute>
+                    <Route path=path!("/help") view=|| view! { <pages_help::HelpPage /> } />
+                    <Route path=path!("/help/:slug") view=|| view! { <pages_help::HelpDocPage /> } />
+                    <Route path=path!("/shared") view=|| view! { <pages_shared::ClientGate staff_to="/dashboard"><pages_shared::SharedPage /></pages_shared::ClientGate> } />
+                    <Route path=path!("/shared/reports/:id") view=|| view! { <pages_shared::ClientGate staff_to="/timesheet?tab=reports&view=saved"><pages_shared::SharedReport /></pages_shared::ClientGate> } />
+                    <Route path=path!("/shared/notes/:id") view=|| view! { <pages_shared::ClientGate staff_to="/notes"><pages_shared::SharedNote /></pages_shared::ClientGate> } />
+                    <Route path=path!("/boards/:id/finances") view=|| view! { <pages_finances::FinancesPage /> } />
+                    <Route path=path!("/contracts/:id/preview") view=|| view! { <pages_misc::ContractPreview /> } />
+                    <Route path=path!("/invoices/:id") view=|| view! { <pages_misc::InvoicePage /> } />
+                </ParentRoute>
             </Routes>
         </Router>
     }
@@ -263,6 +267,11 @@ fn nav_for(m: Option<&Me>) -> Vec<(&'static str, &'static str, &'static str)> {
 }
 
 #[component]
+fn ShellLayout() -> impl IntoView {
+    view! { <Shell><Outlet /></Shell> }
+}
+
+#[component]
 fn Shell(children: Children) -> impl IntoView {
     let me = RwSignal::new(None::<Me>);
     provide_context(me);
@@ -271,19 +280,29 @@ fn Shell(children: Children) -> impl IntoView {
     let menu = RwSignal::new(false);
     let now = RwSignal::new(0u32);
     spawn_local(async move {
-        if let Ok(m) = api::get::<Me>("/api/me").await {
+        if let Ok(m) = api::get::<Me>("/api/me").await { me.set(Some(m)); }
+    });
+    let location = use_location();
+    // The shell stays mounted across screens, so on each move (and once the account is known): access checks,
+    // close the account menu and start the new screen at the top.
+    Effect::new(move |prev: Option<String>| {
+        let path = location.pathname.get();
+        if let Some(m) = me.get() {
             // Client accounts only reach the portal pages (lib/client-paths.ts); anything else goes to their Overview.
-            if m.role == "CLIENT" && !portal::client_page(&window().location().pathname().unwrap_or_default()) { let _ = window().location().replace("/dashboard"); }
+            if m.role == "CLIENT" && !portal::client_page(&path) { let _ = window().location().replace("/dashboard"); }
             // requireUser(): everything except Account & security (which hosts the setup) opens the two-factor setup.
-            if m.mfa_setup_required && window().location().pathname().unwrap_or_default() != "/settings" { api::open_mfa_setup(); }
-            me.set(Some(m));
+            if m.mfa_setup_required && path != "/settings" && prev.as_deref() != Some(path.as_str()) { api::open_mfa_setup(); }
         }
+        if prev.as_deref().is_some_and(|p| p != path) {
+            menu.set(false);
+            if let Some(main) = document().get_element_by_id("main") { main.set_scroll_top(0); }
+        }
+        path
     });
     // Header clocks refresh every 30 seconds.
     if let Ok(h) = set_interval_with_handle(move || now.update(|n| *n += 1), std::time::Duration::from_secs(30)) {
         on_cleanup(move || h.clear());
     }
-    let location = use_location();
     let navigate = use_navigate();
     let sign_out = move |_| {
         let navigate = navigate.clone();

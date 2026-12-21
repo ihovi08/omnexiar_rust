@@ -24,20 +24,9 @@ fn now_s() -> f64 { js_sys::Date::now() / 1000.0 }
 
 #[component]
 pub fn HeaderTimer() -> impl IntoView {
-    let data = RwSignal::new(Value::Null);
-    let load = move || {
-        spawn_local(async move {
-            if let Ok(v) = api::get::<Value>("/api/mobile/shell").await { data.try_set(v); }
-        })
-    };
-    load();
-    let ev = window_event_listener(leptos::ev::Custom::<web_sys::Event>::new("omx:timer"), move |_| load());
-    on_cleanup(move || ev.remove());
-    // Timers started elsewhere (another tab, the phone, the API): re-read when the tab comes back and every 30 s.
-    let focus = window_event_listener(leptos::ev::focus, move |_| load());
-    on_cleanup(move || focus.remove());
-    if let Ok(h) = set_interval_with_handle(load, std::time::Duration::from_secs(30)) { on_cleanup(move || h.clear()); }
-
+    // One copy of the shell data for the whole app (mobile_shell.rs): re-read on screen changes, timer changes,
+    // window focus and every 30 seconds.
+    let data = mobile_shell::shared_shell();
     move || {
         let d = data.get();
         if !d["running"].is_null() {

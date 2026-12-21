@@ -565,7 +565,10 @@ async fn main() {
     wise_matching::start(state.db.clone()); // === wise === (matching job + transfer webhook check)
 
     let dist = std::env::var("WEB_DIST").unwrap_or_else(|_| "web/dist".into());
-    let web = ServeDir::new(&dist).fallback(ServeFile::new(format!("{dist}/index.html")));
+    // The release build stores brotli / zstd / gzip copies next to the web files (deploy.yml): served as they are,
+    // the best one the browser accepts, so the big .wasm goes out much smaller with no work per request.
+    let web = ServeDir::new(&dist).precompressed_br().precompressed_zstd().precompressed_gzip()
+        .fallback(ServeFile::new(format!("{dist}/index.html")).precompressed_br().precompressed_zstd().precompressed_gzip());
     let app = Router::new()
         .nest("/api", api)
         .fallback_service(web)
@@ -596,6 +599,8 @@ async fn static_cache(req: Request, next: Next) -> Response {
     let hashed = name.rsplit_once('.').and_then(|(stem, _)| stem.rsplit_once('-')).map(|(_, h)| h.trim_end_matches("_bg")).is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
     let value = if hashed { "public, max-age=31536000, immutable" } else { "no-cache" };
     res.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static(value));
+    // The same file goes out as brotli, zstd, gzip or plain depending on the browser: caches (Cloudflare) must keep them apart.
+    res.headers_mut().insert(axum::http::header::VARY, axum::http::HeaderValue::from_static("Accept-Encoding"));
     res
 }
 
