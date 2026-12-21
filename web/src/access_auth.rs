@@ -76,6 +76,8 @@ pub fn RegisterPage() -> impl IntoView {
     let client = Signal::derive(move || data.get().and_then(|r| r.ok()).map(|d| d["client"] == Value::Bool(true)).unwrap_or(false));
     view! {
         <AuthLayout client=client>
+            // While loading: a placeholder in the shape of what comes.
+            {move || data.get().is_none().then(|| view! { <crate::ui::SkelText lines=4 /> })}
             {move || data.get().map(|r| match r {
                 Ok(d) => match d["state"].as_str() {
                     Some("form") => register_form(d).into_any(),
@@ -326,6 +328,8 @@ pub fn ClientAccountPage() -> impl IntoView {
     settings::remember_toasts();
     let data = LocalResource::new(|| api::get::<Value>("/api/account"));
     view! {
+        // While loading: a placeholder in the shape of what comes.
+        {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}
         {move || data.get().map(|r| match r {
             Ok(d) if d["redirect"].is_string() => { let _ = window().location().replace("/settings"); ().into_any() }
             Ok(d) => account(d).into_any(),

@@ -385,7 +385,7 @@ pub fn AutomationsPage() -> impl IntoView {
             }
         })}
         {move || match data.get() {
-            None => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+            None => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
             Some(Err(e)) => view! { <div class="page"><h1 class="h1">{e}</h1><div class="mt-6"><a href="/projects" class="btn-primary">"Back to Projects"</a></div></div> }.into_any(),
             Some(Ok(d)) => {
                 let can = d.can_manage;

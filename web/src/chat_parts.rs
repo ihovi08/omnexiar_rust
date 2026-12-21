@@ -651,7 +651,7 @@ fn noun(kind: &str) -> &'static str { match kind { "TASK" => "task", "INVOICE" =
 /// The card on a message, as this viewer may see it (cards: message id → card, None = no access; missing = loading).
 pub fn message_card(kind: &str, card: Option<Option<Card>>) -> AnyView {
     match card {
-        None => view! { <div class="w-[min(380px,100%)] h-[60px] rounded-lg border border-hover bg-surface-2 animate-pulse" aria-label=format!("Loading {}", noun(kind))></div> }.into_any(),
+        None => view! { <div class="w-[min(380px,100%)] h-[60px] rounded-lg border border-hover skeleton" aria-label=format!("Loading {}", noun(kind))></div> }.into_any(),
         Some(None) => view! {
             <div class="w-[min(380px,100%)] flex items-center gap-3 rounded-lg border border-hover bg-surface-2 px-3 py-2.5">
                 <span class="size-10 shrink-0 rounded bg-surface grid place-items-center"><Svg html=ic(ci::L_LOCK, "size-4 text-muted") /></span>
@@ -717,7 +717,7 @@ pub fn RefPicker(channel_id: String, task: bool, external: Option<String>, pick:
                     <li class="px-2 py-4 text-sm text-delayed flex items-center gap-3">"Couldn’t load items."
                         <button type="button" class="btn-secondary btn-sm" on:click=move |_| { error.set(false); items.set(None); attempt.update(|n| *n += 1); }>"Try again"</button></li>
                 }.into_any() } else { match items.get() {
-                    None => view! { <li class="px-2 py-4 text-sm text-muted">"Loading…"</li> }.into_any(),
+                    None => view! { <li><crate::ui::SkelRows rows=3 avatar=true /></li> }.into_any(),
                     Some(list) if list.is_empty() => view! { <li class="px-2 py-4 text-sm text-muted">{if q.get().is_empty() { format!("No {}s you can share.", noun_now()) } else { "Nothing matches.".into() }}</li> }.into_any(),
                     Some(list) => list.into_iter().map(|c| { let c2 = c.clone(); view! {
                         <li><button type="button" on:click=move |_| pick.run(c2.clone()) class="w-full text-left rounded-lg px-1 py-1.5 hover:bg-surface-2 focus-visible:bg-surface-2">{card_face(&c, "")}</button></li>
@@ -796,7 +796,7 @@ pub fn ChannelMembers(channel_id: String, channel_name: String, close: Callback<
     view! {
         <Modal title=format!("Members of #{channel_name}") size="560" close=close>
             {move || error.get().map(|e| view! { <p role="alert" class="text-sm text-delayed">{e}</p> })}
-            {move || (data.with(|d| d.is_none()) && error.with(|e| e.is_none())).then(|| view! { <p class="text-sm text-muted">"Loading…"</p> })}
+            {move || (data.with(|d| d.is_none()) && error.with(|e| e.is_none())).then(|| view! { <crate::ui::SkelText lines=3 /> })}
             {move || data.get().map(|d| {
                 let admins: Vec<MemberRow> = d.members.iter().filter(|m| m.role == "ADMIN").cloned().collect();
                 let team: Vec<MemberRow> = d.members.iter().filter(|m| m.role != "ADMIN" && m.role != "CLIENT").cloned().collect();

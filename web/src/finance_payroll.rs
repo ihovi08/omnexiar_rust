@@ -36,7 +36,7 @@ pub fn PayrollTab() -> impl IntoView {
     view! {
         {move || match (data.get(), err.get()) {
             (_, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, _) => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+            (None, _) => view! { <div class="card"><crate::ui::SkelRows rows=6 /></div> }.into_any(),
             (Some(d), _) => view! { <Payroll d=d reload=reload /> }.into_any(),
         }}
     }

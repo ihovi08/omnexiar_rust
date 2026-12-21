@@ -191,7 +191,7 @@ fn load_error(msg: String) -> impl IntoView {
     view! { <div class="px-6 lg:px-16 py-12"><div class="card p-6 text-sm text-muted" role="alert">{msg}</div></div> }
 }
 fn loading() -> impl IntoView {
-    view! { <div class="px-6 lg:px-16 py-12" aria-busy="true"><div class="h-8 w-48 rounded bg-surface-2 animate-pulse"></div></div> }
+    view! { <div class="px-6 lg:px-16 py-12" aria-busy="true"><div class="h-8 w-48 rounded skeleton"></div></div> }
 }
 
 /// The page frame of the secondary screens (NotesPages.tsx Shell).
@@ -647,7 +647,7 @@ pub fn Home() -> impl IntoView {
             </div>
             {move || match (data.get(), err.get()) {
                 (_, Some(e)) => view! { <div class="card p-6 text-sm text-muted" role="alert">{e}</div> }.into_any(),
-                (None, _) => view! { <div class="h-40 rounded-xl bg-surface animate-pulse" aria-busy="true"></div> }.into_any(),
+                (None, _) => view! { <div class="h-40 rounded-xl skeleton" aria-busy="true"></div> }.into_any(),
                 (Some(h), _) => home_body(h, tpl).into_any(),
             }}
             {move || tpl.get().map(|t| view! { <UseTemplate template=t spaces=data.get_untracked().map(|d| arr(&d, "editableSpaces")).unwrap_or_default() close=Callback::new(move |_| tpl.set(None)) /> })}
@@ -803,7 +803,7 @@ pub fn Templates() -> impl IntoView {
     let tpl = RwSignal::new(None::<Value>);
     let body = move || match (data.get(), err.get()) {
         (_, Some(e)) => view! { <div class="card p-6 text-sm text-muted" role="alert">{e}</div> }.into_any(),
-        (None, _) => view! { <div class="h-40 rounded-xl bg-surface animate-pulse" aria-busy="true"></div> }.into_any(),
+        (None, _) => view! { <div class="h-40 rounded-xl skeleton" aria-busy="true"></div> }.into_any(),
         (Some(h), _) => {
             let templates = arr(&h, "templates");
             view! {
@@ -842,7 +842,7 @@ pub fn Trash() -> impl IntoView {
     });
     let body = move || match (data.get(), err.get()) {
         (_, Some(e)) => view! { <div class="card p-6 text-sm text-muted" role="alert">{e}</div> }.into_any(),
-        (None, _) => view! { <div class="h-40 rounded-xl bg-surface animate-pulse" aria-busy="true"></div> }.into_any(),
+        (None, _) => view! { <div class="h-40 rounded-xl skeleton" aria-busy="true"></div> }.into_any(),
         (Some(d), _) => {
             let rows = arr(&d, "rows");
             if rows.is_empty() {
@@ -903,7 +903,7 @@ pub fn Updates() -> impl IntoView {
     });
     let body = move || match (data.get(), err.get()) {
         (_, Some(e)) => view! { <div class="card p-6 text-sm text-muted" role="alert">{e}</div> }.into_any(),
-        (None, _) => view! { <div class="h-40 rounded-xl bg-surface animate-pulse" aria-busy="true"></div> }.into_any(),
+        (None, _) => view! { <div class="h-40 rounded-xl skeleton" aria-busy="true"></div> }.into_any(),
         (Some(d), _) => {
             let items = arr(&d, "items");
             if items.is_empty() {
@@ -1526,7 +1526,7 @@ fn MoveModal(page_id: String, close: Callback<()>) -> impl IntoView {
     view! {
         <Modal title="Move page".to_string() description="Subpages move with it. Sharing follows the new space unless the page is restricted." close=close>
             {move || match targets.get() {
-                None => view! { <div class="space-y-3" aria-busy="true" aria-label="Loading"><div class="h-11 rounded bg-surface-2 animate-pulse"></div><div class="h-11 rounded bg-surface-2 animate-pulse"></div></div> }.into_any(),
+                None => view! { <div class="space-y-3" aria-busy="true" aria-label="Loading"><div class="h-11 rounded skeleton"></div><div class="h-11 rounded skeleton"></div></div> }.into_any(),
                 Some(list) => {
                     let l2 = list.clone();
                     view! {

@@ -25,7 +25,7 @@ fn load(url: String) -> RwSignal<Option<Result<Value, api::ApiErr>>> {
 
 fn wait(data: RwSignal<Option<Result<Value, api::ApiErr>>>, f: impl Fn(Value) -> AnyView + Send + Sync + 'static) -> impl IntoView {
     move || match data.get() {
-        None => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+        None => view! { <crate::ui::SkelPage kind="detail" /> }.into_any(),
         Some(Err(e)) if e.status == 404 => crate::chat_parts::not_found().into_any(),
         Some(Err(e)) => view! { <div class="page"><p class="text-sm text-muted" role="alert">{e.error}</p></div> }.into_any(),
         Some(Ok(v)) => f(v),

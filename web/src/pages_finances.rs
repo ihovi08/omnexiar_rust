@@ -52,7 +52,7 @@ pub fn FinancesPage() -> impl IntoView {
     });
     let reload = Callback::new(move |_| tick.update(|t| *t += 1));
     move || match data.get() {
-        None => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+        None => view! { <crate::ui::SkelPage kind="cards" /> }.into_any(),
         Some(Err(e)) if e.status == 404 => crate::chat_parts::not_found().into_any(),
         Some(Err(e)) => view! { <div class="page"><p class="text-sm text-muted" role="alert">{e.error}</p></div> }.into_any(),
         Some(Ok(v)) => page(v, reload).into_any(),

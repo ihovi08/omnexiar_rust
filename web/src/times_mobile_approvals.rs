@@ -90,7 +90,7 @@ pub fn ApprovalsPhone(tabs: Tabs) -> impl IntoView {
                 {move || match (data.get(), error.get()) {
                     (Some(d), _) => list_body(d, extra, ui).into_any(),
                     (None, Some(e)) => view! { <p class="md:hidden px-4 pt-4 text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-                    (None, None) => view! { <p class="md:hidden px-4 pt-4 text-sm text-muted">"Loading…"</p> }.into_any(),
+                    (None, None) => view! { <div class="md:hidden px-4 pt-4"><crate::ui::SkelRows rows=5 /></div> }.into_any(),
                 }}
             }.into_any(),
         }}

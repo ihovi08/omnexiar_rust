@@ -334,6 +334,8 @@ pub fn Account() -> impl IntoView {
     let auto = StoredValue::new(false);
     view! {
         {denied.then(|| view! { <p role="status" class="callout">"That page is managed by your workspace owner."</p> })}
+        // While loading: a placeholder in the shape of what comes.
+        {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}
         {move || data.get().map(|r| match r {
             Ok(d) => account_page(d, data, enforce_q, auto).into_any(),
             Err(e) => load_error(e),
@@ -924,6 +926,8 @@ struct Pref { key: String, group: String, label: String, in_app: bool, email: bo
 pub fn Notifications() -> impl IntoView {
     let data = LocalResource::new(|| api::get::<Value>("/api/settings/notifications"));
     view! {
+        // While loading: a placeholder in the shape of what comes.
+        {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}
         {move || data.get().map(|r| match r {
             Ok(d) => notifications_page(d).into_any(),
             Err(e) => load_error(e),

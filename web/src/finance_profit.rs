@@ -33,7 +33,7 @@ pub fn ProfitTab() -> impl IntoView {
     view! {
         {move || match (data.get(), err.get()) {
             (_, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, _) => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+            (None, _) => view! { <div class="flex flex-col gap-4"><crate::ui::SkelCards n=4 /><div class="card"><crate::ui::SkelRows rows=4 /></div></div> }.into_any(),
             (Some(d), _) => view! { <Body d=d /> }.into_any(),
         }}
     }

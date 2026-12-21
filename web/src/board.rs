@@ -345,7 +345,7 @@ pub fn BoardPage() -> impl IntoView {
             <TaskDrawer task_id=tid users=users board_editable=editable close=Callback::new(move |_| set_open(None)) changed=refresh actions=actions />
         })}
         {move || match page.get() {
-            None => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+            None => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
             Some(Err(e)) => view! {
                 <div class="page">
                     <h1 class="h1">{e}</h1>

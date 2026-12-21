@@ -175,7 +175,7 @@ pub fn ReportsTab() -> impl IntoView {
         {move || match (data.get(), error.get()) {
             (Some(r), _) => reports_body(r, ctx).into_any(),
             (None, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, None) => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+            (None, None) => view! { <div class="flex flex-col gap-4"><crate::ui::SkelCards n=4 /><div class="card"><crate::ui::SkelRows rows=4 /></div></div> }.into_any(),
         }}
     }
 }

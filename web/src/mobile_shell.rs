@@ -459,7 +459,8 @@ pub fn MobileBottomBar() -> impl IntoView {
                                 let (body, cls, aria) = tab(label.to_string(), icon.to_string(), active(href), badge, false);
                                 view! {
                                     <li class="flex-1 min-w-0">
-                                        <a href=href aria-current=active(href).then_some("page") aria-label=aria class=cls>{body}</a>
+                                        <a href=href aria-current=active(href).then_some("page") aria-label=aria class=cls
+                                            on:touchstart=move |_| api::prefetch_screen(href) on:mouseenter=move |_| api::prefetch_screen(href)>{body}</a>
                                     </li>
                                 }.into_any()
                             }).collect::<Vec<_>>();

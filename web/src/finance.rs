@@ -125,7 +125,7 @@ pub fn FinancePage() -> impl IntoView {
                 </div></div>
             }.into_any(),
             (_, Some(e)) => view! { <div class="page"><p class="text-sm text-delayed" role="alert">{e}</p></div> }.into_any(),
-            (None, _) => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+            (None, _) => view! { <crate::ui::SkelPage kind="cards" /> }.into_any(),
             (Some(d), _) => {
                 let tab = s(&d, "tab");
                 let inv_tab = tab == "invoices";

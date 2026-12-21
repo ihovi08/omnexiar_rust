@@ -43,7 +43,7 @@ pub fn HelpPage() -> impl IntoView {
                 <p class="text-xs leading-[1.5] text-muted mt-1">"How Omnexiar works, from the people who use it to the people who run it."</p>
             </div>
             {move || match data.get() {
-                None => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+                None => view! { <div class="card"><crate::ui::SkelRows rows=6 /></div> }.into_any(),
                 Some(Err(e)) => view! { <p class="text-sm text-muted" role="alert">{e.error}</p> }.into_any(),
                 Some(Ok(v)) => {
                     let groups = v["groups"].as_array().cloned().unwrap_or_default();
@@ -99,7 +99,7 @@ pub fn HelpDocPage() -> impl IntoView {
     });
     view! {
         {move || match data.get() {
-            None => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+            None => view! { <crate::ui::SkelPage kind="detail" /> }.into_any(),
             Some(Err(e)) if e.status == 404 => crate::chat_parts::not_found().into_any(),
             Some(Err(e)) => view! { <div class="page"><p class="text-sm text-muted" role="alert">{e.error}</p></div> }.into_any(),
             Some(Ok(v)) => {

@@ -53,7 +53,7 @@ pub fn CalendarPhone(tabs: Tabs, desc: Signal<String>) -> impl IntoView {
                 {move || match (data.get(), error.get()) {
                     (Some(c), _) => cal_body(c, mode_day.get(), day_q.get(), add).into_any(),
                     (None, Some(e)) => view! { <p class="md:hidden px-4 pt-4 text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-                    (None, None) => view! { <div aria-busy="true" aria-label="Loading calendar" class="md:hidden mx-4 mt-4 rounded-2xl bg-surface border border-line min-h-[560px] animate-pulse"></div> }.into_any(),
+                    (None, None) => view! { <div aria-busy="true" aria-label="Loading calendar" class="md:hidden mx-4 mt-4 rounded-2xl skeleton min-h-[560px]"></div> }.into_any(),
                 }}
             }.into_any(),
         }}

@@ -21,7 +21,7 @@ pub fn BillsTab() -> impl IntoView {
     view! {
         {move || match (data.get(), err.get()) {
             (_, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, _) => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+            (None, _) => view! { <div class="card"><crate::ui::SkelRows rows=6 /></div> }.into_any(),
             (Some(d), _) if b(&d, "empty") => empty_state(lucide::FILE_TEXT, "No invoices from contractors yet",
                 "When a contractor sends an invoice in Omnexiar it arrives here to approve and pay. Add contractors in People → Contractors.", Some(("/team/subcontractors", "Contractors"))).into_any(),
             (Some(d), _) => {
@@ -133,8 +133,8 @@ pub fn MyInvoicesPage() -> impl IntoView {
         {move || match (data.get(), err.get()) {
             (_, Some(e)) if e == "Not found" => not_found("Invoices are for contractors."),
             (_, Some(e)) => view! { <div class="page"><p class="text-sm text-delayed" role="alert">{e}</p></div> }.into_any(),
-            (None, _) => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
-            (Some(d), _) if !d["redirect"].is_null() => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+            (None, _) => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
+            (Some(d), _) if !d["redirect"].is_null() => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
             (Some(d), _) => view! { <MyInvoices d=d reload=reload /> }.into_any(),
         }}
     }
@@ -524,5 +524,5 @@ pub fn InvoicesRedirect() -> impl IntoView {
         };
         nav(to, leptos_router::NavigateOptions { replace: true, ..Default::default() });
     });
-    view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }
+    view! { <crate::ui::SkelPage kind="list" /> }
 }

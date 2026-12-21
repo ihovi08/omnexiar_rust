@@ -24,6 +24,8 @@ const SHIELD_ALERT: &str = r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.6
 pub(crate) fn load(path: &'static str, render: fn(Value, Data) -> AnyView) -> AnyView {
     let data: Data = LocalResource::new(move || api::get::<Value>(path));
     view! {
+        // While loading: a placeholder in the shape of what comes.
+        {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}
         {move || data.get().map(|r| match r {
             Ok(d) => render(d, data),
             Err(e) => load_error(e),
@@ -1268,6 +1270,8 @@ pub fn Audit() -> impl IntoView {
     }));
     let data: Data = LocalResource::new(move || { let path = filters.get().href("/api/settings/audit"); async move { api::get::<Value>(&path).await } });
     view! {
+        // While loading: a placeholder in the shape of what comes.
+        {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}
         {move || data.get().map(|r| match r {
             Ok(d) => audit_page(d, filters.get_untracked()),
             Err(e) => load_error(e),

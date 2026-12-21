@@ -39,6 +39,8 @@ pub fn BulkSendPage() -> impl IntoView {
     });
     let initial = use_query_map().with_untracked(|q| q.get("template"));
     view! {
+        // While loading: a placeholder in the shape of what comes.
+        {move || data.get().is_none().then(|| view! { <crate::ui::SkelPage kind="list" /> })}
         {move || data.get().map(|d| if b(&d, "noAccess") {
             view! {
                 <div class="page space-y-8">

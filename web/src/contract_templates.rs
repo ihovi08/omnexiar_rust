@@ -44,6 +44,8 @@ pub fn TemplatesPage() -> impl IntoView {
     let t_q = Memo::new(move |_| query.with(|q| q.get("t")));
     let edit_q = Memo::new(move |_| query.with(|q| q.get("edit")).as_deref() == Some("1"));
     view! {
+        // While loading: a placeholder in the shape of what comes.
+        {move || data.get().is_none().then(|| view! { <crate::ui::SkelPage kind="list" /> })}
         {move || data.get().map(|d| {
             if b(&d, "noAccess") {
                 let admin = d["admin"].as_str().unwrap_or("an owner").to_string();

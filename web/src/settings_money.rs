@@ -52,6 +52,8 @@ fn blank_field() -> Value { json!({ "id": "", "name": "", "type": "text", "optio
 pub fn Invoicing() -> impl IntoView {
     let data: Data = LocalResource::new(|| api::get::<Value>("/api/settings/invoicing"));
     view! {
+        // While loading: a placeholder in the shape of what comes.
+        {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}
         {move || data.get().map(|r| match r {
             Ok(d) => invoicing_page(d),
             Err(e) => load_error(e),
@@ -389,6 +391,8 @@ pub fn TradingNames() -> impl IntoView {
     let selected = RwSignal::new(None::<String>);
     let first = StoredValue::new(true);
     view! {
+        // While loading: a placeholder in the shape of what comes.
+        {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}
         {move || data.get().map(|r| match r {
             Ok(d) => {
                 let names = arr(&d, "names");
@@ -777,6 +781,8 @@ const PREFS: [(&str, &str, &str); 5] = [
 pub fn Wise() -> impl IntoView {
     let data: Data = LocalResource::new(|| api::get::<Value>("/api/settings/wise"));
     view! {
+        // While loading: a placeholder in the shape of what comes.
+        {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}
         {move || data.get().map(|r| match r {
             Ok(d) => wise_page(d),
             Err(e) => load_error(e),

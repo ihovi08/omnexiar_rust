@@ -41,7 +41,7 @@ pub fn ClientOr(page: &'static str, children: ChildrenFn) -> impl IntoView {
     crate::clients::toasts();
     let client = is_client();
     move || match client.get() {
-        None => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+        None => view! { <crate::ui::SkelPage kind="cards" /> }.into_any(),
         Some(false) => children().into_any(),
         Some(true) => match page {
             "dashboard" => view! { <ClientOverview /> }.into_any(),
@@ -100,7 +100,7 @@ fn load(url: String) -> (RwSignal<Option<Value>>, RwSignal<Option<String>>, Call
 fn wait<F: Fn(Value) -> AnyView + Send + Sync + 'static>(data: RwSignal<Option<Value>>, error: RwSignal<Option<String>>, f: F) -> impl IntoView {
     move || match (data.get(), error.get()) {
         (_, Some(e)) => view! { <div class="page"><p class="text-sm text-muted" role="alert">{e}</p></div> }.into_any(),
-        (None, None) => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+        (None, None) => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
         (Some(d), None) => f(d),
     }
 }
@@ -433,7 +433,7 @@ fn ClientBoardView() -> impl IntoView {
     view! {
         {move || match (data.get(), error.get()) {
             (_, Some(e)) => view! { <div class="page"><p class="text-sm text-muted" role="alert">{e}</p></div> }.into_any(),
-            (None, None) => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+            (None, None) => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
             (Some(bd), None) => {
                 let subs = arr(&bd, "subBoards");
                 let bid = s(&bd, "id");
@@ -595,7 +595,7 @@ fn ClientTaskDrawer(task_id: String, close: Callback<()>, changed: Callback<()>)
                     </button>
                 </div>
                 {move || match task.get() {
-                    None => view! { <p class="p-6 text-sm text-muted">"Loading…"</p> }.into_any(),
+                    None => view! { <div class="p-6"><crate::ui::SkelText lines=4 /></div> }.into_any(),
                     Some(None) => view! { <p class="p-6 text-sm text-muted">"This task isn’t available. It may have been moved or isn’t shared with you."</p> }.into_any(),
                     Some(Some(t)) => {
                         let labels = s(&t, "labels").split(',').map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();

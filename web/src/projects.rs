@@ -103,7 +103,7 @@ pub fn Projects() -> impl IntoView {
                 </nav>
                 <div class="w-full basis-full order-last">
                     {move || match sorted() {
-                        None => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+                        None => view! { <div class="flex flex-col gap-4"><crate::ui::SkelCards n=4 /><div class="card"><crate::ui::SkelRows rows=4 /></div></div> }.into_any(),
                         Some(Err(e)) => view! { <p class="text-sm text-delayed">{e}</p> }.into_any(),
                         Some(Ok(v)) if v.is_empty() => view! {
                             <div class="card p-8 text-center flex flex-col items-center gap-2">

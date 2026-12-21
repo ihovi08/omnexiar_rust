@@ -55,7 +55,7 @@ pub fn InvoiceEditorPage() -> impl IntoView {
     let open_send = q.with_untracked(|m| m.get("send").as_deref() == Some("1"));
     view! {
         {move || match data.get() {
-            None => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+            None => view! { <crate::ui::SkelPage kind="detail" /> }.into_any(),
             Some(Err(e)) => view! {
                 <div class="page"><div class="card p-8 text-center">
                     <h1 class="text-2xl leading-[1.25] font-bold tracking-[-0.12px]">"This invoice doesn’t exist"</h1>

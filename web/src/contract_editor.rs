@@ -463,6 +463,8 @@ pub fn NewContract() -> impl IntoView {
     });
     view! {
         <div class="page">
+            // While loading: a placeholder in the shape of what comes.
+            {move || data.get().is_none().then(|| view! { <div class="flex flex-col gap-6"><crate::ui::Skel class="h-8 w-56" /><crate::ui::Skel class="h-4 w-96 max-w-full" /><div class="card p-6"><crate::ui::SkelText lines=8 /></div></div> })}
             {move || data.get().map(|d| {
                 let picked = d["picked"].clone();
                 view! {

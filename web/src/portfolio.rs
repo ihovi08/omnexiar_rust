@@ -75,7 +75,7 @@ pub fn PortfolioPage() -> impl IntoView {
                 </nav>
             </div>
             {move || match data.get() {
-                None => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+                None => view! { <div class="flex flex-col gap-4"><crate::ui::SkelCards n=4 /><div class="card"><crate::ui::SkelRows rows=4 /></div></div> }.into_any(),
                 Some(Err(e)) => view! { <p class="text-sm text-delayed">{e}</p> }.into_any(),
                 Some(Ok(v)) => body(v).into_any(),
             }}

@@ -186,7 +186,7 @@ pub fn ContractsList() -> impl IntoView {
     view! {
         {move || match (data.get(), err.get()) {
             (_, Some(e)) => view! { <div class="page"><p class="text-sm text-delayed" role="alert">{e}</p></div> }.into_any(),
-            (None, None) => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+            (None, None) => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
             (Some(d), None) => list_view(d, open, dlg),
         }}
         {dialogs}
@@ -544,7 +544,7 @@ pub fn ContractPage() -> impl IntoView {
         {move || match (data.get(), err.get()) {
             (_, Some((404, _))) => not_found().into_any(),
             (_, Some((_, e))) => view! { <div class="page"><p class="text-sm text-delayed" role="alert">{e}</p></div> }.into_any(),
-            (None, None) => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+            (None, None) => view! { <crate::ui::SkelPage kind="detail" /> }.into_any(),
             (Some(d), None) => detail_view(d, ask, busy, run, copy_as_draft),
         }}
         {dialogs}

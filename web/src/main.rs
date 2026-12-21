@@ -342,8 +342,6 @@ fn Shell(children: Children) -> impl IntoView {
                     </div>
                 </div>
                 <div class="flex items-center gap-3 md:gap-3.5 shrink-0">
-                    // Running timer / Resume (RunningTimer.tsx); not for client users.
-                    {move || me.get().filter(|m| m.role != "CLIENT").map(|_| view! { <header_timer::HeaderTimer /> })}
                     // === api ===
                     {move || me.get().filter(|m| m.role != "CLIENT").map(|_| view! { <api_ask::AskPanel /> })}
                     // The search pill opens the palette (search_palette.rs); client users get no palette (AppHeader.tsx).
@@ -389,7 +387,7 @@ fn Shell(children: Children) -> impl IntoView {
                             };
                             view! {
                                 <live_nav::NavMenu href=href label=label>
-                                    <A href=href attr:class=move || if active() {
+                                    <A href=href on:mouseenter=move |_| api::prefetch_screen(href) on:focus=move |_| api::prefetch_screen(href) attr:class=move || if active() {
                                         "relative flex items-center gap-2 h-full px-3 text-sm leading-[1.5] font-semibold whitespace-nowrap transition-colors text-brand-text"
                                     } else {
                                         "relative flex items-center gap-2 h-full px-3 text-sm leading-[1.5] font-semibold whitespace-nowrap transition-colors text-muted hover:text-fg"
@@ -408,6 +406,8 @@ fn Shell(children: Children) -> impl IntoView {
                     </div>
                 </div>
                 <div class="flex-1"></div>
+                // Running timer / Resume (RunningTimer.tsx) at the right end of the menu row; not for client users.
+                {move || me.get().filter(|m| m.role != "CLIENT").map(|_| view! { <div class="shrink-0 flex items-center"><header_timer::HeaderTimer /></div> })}
             </nav>
             </div>
             <main id="main" tabindex="-1" class="flex-1 overflow-auto outline-none bg-ink">

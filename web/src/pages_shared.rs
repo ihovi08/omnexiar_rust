@@ -38,7 +38,7 @@ pub fn NotesOr(children: ChildrenFn) -> impl IntoView {
     let me = use_context::<RwSignal<Option<Me>>>();
     let role = Signal::derive(move || me.and_then(|m| m.get()).map(|m| m.role == "CLIENT"));
     move || match role.get() {
-        None => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+        None => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
         Some(false) => children().into_any(),
         Some(true) => view! { <ClientNotes /> }.into_any(),
     }
@@ -53,7 +53,7 @@ pub fn ClientGate(staff_to: &'static str, children: ChildrenFn) -> impl IntoView
     Effect::new(move |_| if role.get().is_some_and(|r| r != "CLIENT") { navigate(staff_to, Default::default()) });
     move || match role.get().as_deref() {
         Some("CLIENT") => children().into_any(),
-        _ => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+        _ => view! { <crate::ui::SkelPage kind="cards" /> }.into_any(),
     }
 }
 
@@ -70,7 +70,7 @@ fn fetch(url: String) -> RwSignal<Option<Result<Value, api::ApiErr>>> {
 
 fn wait(data: RwSignal<Option<Result<Value, api::ApiErr>>>, f: impl Fn(Value) -> AnyView + Send + Sync + 'static) -> impl IntoView {
     move || match data.get() {
-        None => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+        None => view! { <crate::ui::SkelPage kind="detail" /> }.into_any(),
         Some(Err(e)) if e.status == 404 => crate::chat_parts::not_found().into_any(),
         Some(Err(e)) => view! { <div class="page"><p class="text-sm text-muted" role="alert">{e.error}</p></div> }.into_any(),
         Some(Ok(v)) => f(v),

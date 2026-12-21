@@ -66,11 +66,64 @@ async fn read<T: DeserializeOwned>(r: Response, redirect_on_401: bool) -> Result
 }
 
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, ApiErr> {
+    if let Some(v) = take_prefetched(path) {
+        return serde_json::from_value(v).map_err(|e| ApiErr::msg(&format!("Unexpected answer from the server ({e})")));
+    }
     let r = Request::get(path).send().await.map_err(|_| ApiErr::msg("Can't reach the server"))?;
     read(r, true).await
 }
 
+// ─── Prefetch ───────────────────────────────────────────────────────────────────────────────────────────────────
+// Pointing at a menu item starts loading that screen's data, so it is usually there by the click. A prefetched
+// answer is used once, only within a few seconds, and any change made in the app throws the unused ones away.
+
+thread_local! {
+    static PREFETCHED: std::cell::RefCell<std::collections::HashMap<String, (f64, Value)>> = Default::default();
+    static IN_FLIGHT: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+}
+const PREFETCH_FRESH_MS: f64 = 5_000.0;
+
+fn take_prefetched(path: &str) -> Option<Value> {
+    let (at, v) = PREFETCHED.with(|m| m.borrow_mut().remove(path))?;
+    (js_sys::Date::now() - at < PREFETCH_FRESH_MS).then_some(v)
+}
+
+/// Drops prefetched answers: called before anything that changes data.
+pub fn forget_prefetched() { PREFETCHED.with(|m| m.borrow_mut().clear()); }
+
+/// Starts loading `path` in the background (once at a time; skipped while a fresh copy is waiting).
+pub fn prefetch(path: &str) {
+    let fresh = PREFETCHED.with(|m| m.borrow().get(path).is_some_and(|(at, _)| js_sys::Date::now() - at < PREFETCH_FRESH_MS));
+    if fresh || !IN_FLIGHT.with(|f| f.borrow_mut().insert(path.to_string())) { return; }
+    let path = path.to_string();
+    leptos::task::spawn_local(async move {
+        if let Ok(r) = Request::get(&path).send().await {
+            if (200..300).contains(&r.status()) {
+                if let Ok(v) = r.json::<Value>().await { PREFETCHED.with(|m| m.borrow_mut().insert(path.clone(), (js_sys::Date::now(), v))); }
+            }
+        }
+        IN_FLIGHT.with(|f| f.borrow_mut().remove(&path));
+    });
+}
+
+/// The data each main screen loads first, fetched when its menu item is pointed at or touched.
+pub fn prefetch_screen(href: &str) {
+    let paths: &[&str] = match href {
+        "/dashboard" => &["/api/overview"],
+        "/projects" => &["/api/projects"],
+        "/chat" => &["/api/chat"],
+        "/notes" => &["/api/notes/sidebar", "/api/notes/home"],
+        "/timesheet" => &["/api/times/tabs", "/api/times/track"],
+        "/finance" => &["/api/finance"],
+        "/contracts" => &["/api/contracts"],
+        "/team" => &["/api/people"],
+        _ => &[],
+    };
+    for p in paths { prefetch(p); }
+}
+
 pub async fn post<T: DeserializeOwned, B: Serialize>(path: &str, body: &B) -> Result<T, ApiErr> {
+    forget_prefetched();
     let req = Request::post(path).json(body).map_err(|e| ApiErr::msg(&e.to_string()))?;
     let r = req.send().await.map_err(|_| ApiErr::msg("Can't reach the server"))?;
     let out = read(r, !path.starts_with("/api/auth/login")).await;
@@ -81,6 +134,7 @@ pub async fn post<T: DeserializeOwned, B: Serialize>(path: &str, body: &B) -> Re
 
 /// A file as the raw request body (not multipart), so the server can cap the size while reading it.
 pub async fn post_file<T: DeserializeOwned>(path: &str, file: &web_sys::File, name_header: &str) -> Result<T, ApiErr> {
+    forget_prefetched();
     let req = Request::post(path)
         .header("Content-Type", "application/octet-stream")
         .header("x-file-name", name_header)

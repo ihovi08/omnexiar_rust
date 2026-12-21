@@ -111,7 +111,7 @@ pub fn People() -> impl IntoView {
     view! {
         {move || match (data.get(), error.get()) {
             (_, Some(e)) => view! { <div class="page"><p class="text-sm text-delayed" role="alert">{e}</p></div> }.into_any(),
-            (None, None) => view! { <div class="page"><p class="text-sm text-muted">"Loading…"</p></div> }.into_any(),
+            (None, None) => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
             (Some(d), None) => page(d, open, reload, invite),
         }}
         {move || {

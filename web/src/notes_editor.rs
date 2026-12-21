@@ -1188,7 +1188,7 @@ fn HistoryModal(ed: Ed, close: Callback<()>) -> impl IntoView {
     view! {
         <Modal title="Page history".to_string() description="A version is kept for each editing session. Restoring makes the old version the newest one — nothing is lost." size="lg" close=close>
             {move || match rows.get() {
-                None => view! { <div class="space-y-3" aria-busy="true"><div class="h-11 rounded bg-surface-2 animate-pulse"></div><div class="h-11 rounded bg-surface-2 animate-pulse"></div></div> }.into_any(),
+                None => view! { <div class="space-y-3" aria-busy="true"><div class="h-11 rounded skeleton"></div><div class="h-11 rounded skeleton"></div></div> }.into_any(),
                 Some(list) if list.is_empty() => view! { <p class="text-sm text-muted">"No history yet."</p> }.into_any(),
                 Some(list) => view! {
                     <ol class="flex flex-col divide-y divide-line">

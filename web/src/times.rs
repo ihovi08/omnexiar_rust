@@ -327,7 +327,7 @@ pub fn TimesPage() -> impl IntoView {
             </div>
             {move || (tab.get() == "timeoff").then(|| view! { <div class="md:hidden"><button type="button" class=PRIMARY_S on:click=move |_| asking.set(true)>"Request time off"</button></div> })}
             {move || match tabs.get() {
-                None => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+                None => view! { <div class="card"><crate::ui::SkelRows rows=6 /></div> }.into_any(),
                 Some(Err(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
                 Some(Ok(_)) if tab.get() == "track" => view! { <TrackTab day=day /> }.into_any(),
                 Some(Ok(_)) if tab.get() == "calendar" => view! { <CalendarTab /> }.into_any(),
@@ -446,7 +446,7 @@ fn TrackTab(day: Memo<Option<String>>) -> impl IntoView {
         {move || match (data.get(), error.get()) {
             (Some(d), _) => track_body(d, ui).into_any(),
             (None, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, None) => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+            (None, None) => view! { <div class="card"><crate::ui::SkelRows rows=6 /></div> }.into_any(),
         }}
         {move || ui.picker.get().map(|p| {
             let (tasks, running, n) = data.with_untracked(|d| d.as_ref().map(|d| (d.tasks.clone(), d.running.is_some(), 0)).unwrap_or_default());
@@ -1292,7 +1292,7 @@ pub fn CalendarTab() -> impl IntoView {
         {move || match (data.get(), error.get()) {
             (Some(c), _) => cal_body(c, mode_day.get(), day_q.get(), ui, pick, drag, now).into_any(),
             (None, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, None) => view! { <div aria-busy="true" aria-label="Loading calendar" class="card min-h-[640px] animate-pulse"></div> }.into_any(),
+            (None, None) => view! { <div aria-busy="true" aria-label="Loading calendar" class="skeleton min-h-[640px] rounded-xl"></div> }.into_any(),
         }}
         {move || pick.get().map(|p| {
             let tasks = data.with_untracked(|d| d.as_ref().map(|d| d.tasks.clone()).unwrap_or_default());
@@ -1760,7 +1760,7 @@ pub fn TimesheetTab() -> impl IntoView {
         {move || match (data.get(), error.get()) {
             (Some(d), _) => sheet_body(d, ui, g).into_any(),
             (None, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, None) => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+            (None, None) => view! { <div class="card"><crate::ui::SkelRows rows=6 /></div> }.into_any(),
         }}
     }
 }
@@ -2369,7 +2369,7 @@ pub fn ApprovalsTab() -> impl IntoView {
         {move || match (data.get(), error.get()) {
             (Some(d), _) => approvals_body(d, ui, confirm_all, send_back).into_any(),
             (None, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, None) => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+            (None, None) => view! { <div class="card"><crate::ui::SkelRows rows=6 /></div> }.into_any(),
         }}
         {move || confirm_all.get().then(|| {
             let (n, period) = data.with_untracked(|d| d.as_ref().map(|d| (d.pending_count, d.period.start.clone())).unwrap_or_default());
@@ -2674,7 +2674,7 @@ pub fn TeamTab() -> impl IntoView {
         {move || match (data.get(), error.get()) {
             (Some(t), _) => team_body(t, filter, sort, menu, now).into_any(),
             (None, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, None) => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+            (None, None) => view! { <div class="card"><crate::ui::SkelRows rows=6 /></div> }.into_any(),
         }}
         {move || menu.get().map(|(id, name, top, right)| {
             let close = move || menu.set(None);
@@ -2918,7 +2918,7 @@ pub fn PlanningTab() -> impl IntoView {
         {move || match (data.get(), error.get()) {
             (Some(p), _) => planning_body(p, booking).into_any(),
             (None, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, None) => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+            (None, None) => view! { <div class="card"><crate::ui::SkelRows rows=6 /></div> }.into_any(),
         }}
         {move || booking.get().zip(data.get_untracked()).map(|(o, p)| view! { <BookTimeModal p=p open=o close=Callback::new(move |_| booking.set(None)) done=Callback::new(move |_| { booking.set(None); load(); }) /> })}
     }
@@ -3238,7 +3238,7 @@ pub fn TimeOffTab() -> impl IntoView {
         {move || match (data.get(), error.get()) {
             (Some(v), _) => timeoff_body(v, run, declining, cancelling, pending).into_any(),
             (None, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, None) => view! { <p class="text-sm text-muted">"Loading…"</p> }.into_any(),
+            (None, None) => view! { <div class="card"><crate::ui::SkelRows rows=6 /></div> }.into_any(),
         }}
         {move || (asking.get() && data.with(|d| d.is_some())).then(|| view! { <RequestDialog v=data.get_untracked().unwrap() close=Callback::new(move |_| asking.set(false)) done=Callback::new(move |_| { asking.set(false); load.run(()); }) /> })}
         {move || declining.get().map(|(id, name)| view! { <DeclineModal id=id name=name close=Callback::new(move |_| declining.set(None)) run=Callback::new(move |(p, b): (String, Value)| { declining.set(None); run(p, b); }) /> })}

@@ -82,7 +82,7 @@ body { background: var(--color-ink); color: var(--color-fg); }
 @utility size-control { width: 35px; height: 35px; }
 @utility btn {
   /* At least 35px tall; a long label that wraps (e.g. on a phone) grows the button instead of being squeezed. */
-  @apply min-h-[35px] h-auto py-1.5 shrink-0 inline-flex items-center justify-center text-center gap-2 rounded-full px-6 text-sm leading-[1.3] font-semibold transition duration-200 ease-(--ease-soft) active:scale-[0.97] cursor-pointer
+  @apply min-h-[35px] h-auto py-1.5 shrink-0 inline-flex items-center justify-center text-center gap-2 rounded-full px-6 text-sm leading-[1.3] font-semibold transition duration-[120ms] ease-(--ease-soft) active:scale-[0.97] cursor-pointer
     disabled:opacity-60 disabled:pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus;
 }
 /* Primary: Action Blue with white text */
@@ -100,7 +100,7 @@ body { background: var(--color-ink); color: var(--color-fg); }
    4px gap keep the selected pill off the outline and off its neighbours, so every item is evenly spaced in every state. */
 @utility seg { @apply flex shrink-0 items-stretch gap-1 p-[3px] h-control max-w-full rounded-full border border-line overflow-hidden; }
 @utility seg-item {
-  @apply h-full px-3 rounded-full flex items-center justify-center text-center gap-1.5 text-xs leading-[1.3] font-medium whitespace-nowrap text-muted hover:text-fg hover:bg-surface-2 transition-[background-color,color] duration-200 ease-(--ease-soft) cursor-pointer
+  @apply h-full px-3 rounded-full flex items-center justify-center text-center gap-1.5 text-xs leading-[1.3] font-medium whitespace-nowrap text-muted hover:text-fg hover:bg-surface-2 transition-[background-color,color] duration-[120ms] ease-(--ease-soft) cursor-pointer
     disabled:opacity-40 disabled:cursor-not-allowed;
 }
 @utility seg-on { @apply bg-brand text-white hover:bg-brand hover:text-white; }

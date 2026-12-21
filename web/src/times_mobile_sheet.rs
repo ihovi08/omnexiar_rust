@@ -74,7 +74,7 @@ pub fn SheetPhone(tabs: Tabs, desc: Signal<String>) -> impl IntoView {
         {move || match (data.get(), error.get()) {
             (Some((d, x)), _) => sheet_body(d, x, ui, rows, people, submitting, whose, adding_row).into_any(),
             (None, Some(e)) => view! { <p class="md:hidden px-4 pt-4 text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, None) => view! { <p class="md:hidden px-4 pt-4 text-sm text-muted">"Loading…"</p> }.into_any(),
+            (None, None) => view! { <div class="md:hidden px-4 pt-4"><crate::ui::SkelRows rows=5 /></div> }.into_any(),
         }}
         {move || submitting.get().then(|| data.with_untracked(|d| d.clone()).map(|(d, _)| view! { <SubmitSheet s=d.submit.clone() period=d.period.start.clone() ui=ui close=Callback::new(move |_| submitting.set(false)) /> }))}
         {move || whose.get().then(|| data.with_untracked(|d| d.clone()).map(|(d, _)| {
