@@ -1,6 +1,7 @@
 //! Omnexiar web, in Rust (Leptos → WebAssembly). Markup and classes are copied from the Next.js app so the
 //! screens look the same; style.css is built from the same src/app/globals.css.
 mod api;
+mod flip;
 // === api ===
 mod api_ask;
 mod automations;

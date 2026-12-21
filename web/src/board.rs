@@ -242,7 +242,14 @@ pub fn BoardPage() -> impl IntoView {
                     if let Some(b) = p.board.as_ref().filter(|b| b.id != asked) {
                         navigate(&format!("/boards/{}", b.id), NavigateOptions { replace: true, ..Default::default() });
                     }
+                    // Reloading the same board: keep scroll positions and glide cards instead of jumping.
+                    let same = page.with_untracked(|old| match (old, &p.board) {
+                        (Some(Ok(o)), Some(b)) => o.board.as_ref().is_some_and(|ob| ob.id == b.id),
+                        _ => false,
+                    });
+                    let snap = same.then(crate::flip::capture);
                     page.set(Some(Ok(p)));
+                    if let Some(s) = snap { crate::flip::play(s); }
                 }
                 Err(e) if e.signed_out() => {}
                 Err(e) => page.set(Some(Err(e.error))),
@@ -479,7 +486,7 @@ fn ProjectView(page: Page, refresh: Callback<()>, state: ViewState) -> impl Into
             </div>
             <div class="shrink-0 flex flex-col px-4 md:px-8 -mb-2">
                 <div class="relative min-w-0 -mx-4 md:-mx-8">
-                    <div class="flex items-center overflow-x-auto py-1.5 -my-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden gap-3 px-4 md:px-8">
+                    <div data-keep-scroll="board-tabs" class="flex items-center overflow-x-auto py-1.5 -my-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden gap-3 px-4 md:px-8">
                         {boards.into_iter().map(|b| {
                             let on = b.id == active;
                             let label = format!("{}, {} of {} done", b.name, b.done, b.total);
@@ -578,12 +585,30 @@ fn Kanban(
         let my_name = me.and_then(|m| m.get()).map(|m| m.name);
         (f.is_empty() || t.title.to_lowercase().contains(&f)) && (!mine.get() || (my_name.is_some() && t.assignee == my_name))
     };
+    // Dropped cards move on screen at once (task, new column, new position); the reload after the
+    // server confirms replaces this whole board, and a refused move puts the card back.
+    let moved = RwSignal::new(Vec::<(Task, String)>::new());
+    let all_tasks = StoredValue::new(board.columns.iter().flat_map(|c| c.tasks.iter().cloned()).collect::<Vec<Task>>());
     let move_task = move |task: String, column: String, position: f64| {
+        let current = moved.with_untracked(|m| m.iter().find(|(t, _)| t.id == task).map(|(t, _)| t.clone()))
+            .or_else(|| all_tasks.with_value(|a| a.iter().find(|t| t.id == task).cloned()));
+        if let Some(mut t) = current {
+            t.position = position;
+            let col = column.clone();
+            let snap = crate::flip::capture();
+            moved.update(|m| { m.retain(|(x, _)| x.id != t.id); m.push((t, col)); });
+            crate::flip::play(snap);
+        }
         spawn_local(async move {
             match api::post::<Value, _>(&format!("/api/tasks/{task}/move"), &json!({ "columnId": column, "position": position })).await {
                 Ok(_) => { error.try_set(None); }
                 Err(e) if e.signed_out() => {}
-                Err(e) => { error.try_set(Some(e.error)); }
+                Err(e) => {
+                    let snap = crate::flip::capture();
+                    moved.try_update(|m| m.retain(|(x, _)| x.id != task));
+                    crate::flip::play(snap);
+                    error.try_set(Some(e.error));
+                }
             }
             refresh.run(());
         });
@@ -608,10 +633,10 @@ fn Kanban(
         });
     };
     view! {
-        <div class="flex-1 overflow-x-auto snap-x snap-mandatory md:snap-none scroll-px-4">
+        <div data-keep-scroll="kanban" class="flex-1 overflow-x-auto snap-x snap-mandatory md:snap-none scroll-px-4">
             <div class="flex gap-4 p-4 md:px-8 md:py-6 items-start min-h-full">
                 {board.columns.into_iter().map(|c| view! {
-                    <ColumnView column=c can_edit=can_edit shows=shows dragging=dragging move_task=move_task refresh=refresh error=error />
+                    <ColumnView column=c can_edit=can_edit shows=shows dragging=dragging moved=moved move_task=move_task refresh=refresh error=error />
                 }).collect_view()}
                 <section aria-labelledby="col-archived" class="w-[85vw] sm:w-[272px] snap-start shrink-0 rounded-xl bg-surface flex flex-col gap-2 pt-3 pb-2 px-2 max-h-[calc(100dvh-14rem)] transition-[box-shadow,background-color]">
                     <div class="flex items-center gap-2 px-1">
@@ -658,6 +683,7 @@ fn ColumnView<S, M>(
     can_edit: bool,
     shows: S,
     dragging: RwSignal<Option<String>>,
+    moved: RwSignal<Vec<(Task, String)>>,
     move_task: M,
     refresh: Callback<()>,
     error: RwSignal<Option<String>>,
@@ -676,13 +702,23 @@ where
     let confirming = RwSignal::new(false);
     let t = toasts();
     let Column { id, name, color, logged_sec, tasks } = column;
-    let tasks = StoredValue::new(tasks);
+    let loaded = StoredValue::new(tasks);
     let col_id = StoredValue::new(id.clone());
+    // This column's cards: the loaded ones, minus cards just dragged away, plus cards just dropped here.
+    let list = move || -> Vec<Task> {
+        moved.with(|m| {
+            let mut v: Vec<Task> = loaded.with_value(|t| t.iter().filter(|x| !m.iter().any(|(y, _)| y.id == x.id)).cloned().collect());
+            let here = col_id.get_value();
+            v.extend(m.iter().filter(|(_, c)| *c == here).map(|(t, _)| t.clone()));
+            v.sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap_or(std::cmp::Ordering::Equal));
+            v
+        })
+    };
     let adding = Signal::derive(move || adding_in.get().as_deref() == Some(col_id.get_value().as_str()));
     let set_adding = move |on: bool| adding_in.set(on.then(|| col_id.get_value()));
     let heading = format!("col-{id}");
     let labelled_by = heading.clone();
-    let count = tasks.with_value(|t| t.len());
+    let count = move || list().len();
     let col_name = StoredValue::new(name.clone());
     let rename = move |v: String| {
         renaming.set(false);
@@ -700,7 +736,7 @@ where
         });
     };
     let delete = move || {
-        if count > 0 {
+        if count() > 0 {
             t.error(format!("Move or delete the tasks in “{}” first", col_name.get_value()));
             return;
         }
@@ -723,7 +759,7 @@ where
         over.set(false);
         if let Some(task) = dragging.get_untracked() {
             dragging.set(None);
-            let end = tasks.with_value(|t| t.iter().filter(|x| x.id != task).map(|x| x.position).fold(0.0, f64::max)) + 1000.0;
+            let end = list().iter().filter(|x| x.id != task).map(|x| x.position).fold(0.0, f64::max) + 1000.0;
             move_task(task, col_id.get_value(), end);
         }
     };
@@ -780,7 +816,7 @@ where
                         view! { <h2 id=heading.clone() class="font-semibold text-sm leading-[1.5] flex-1 min-w-0 truncate" title=name2.clone()>{name2.clone()}</h2> }.into_any()
                     }
                 }
-                <span class="text-xs leading-[1.5] text-muted tabular-nums rounded-full bg-hover px-1.5" title=format!("{count} tasks")>{count}</span>
+                <span class="text-xs leading-[1.5] text-muted tabular-nums rounded-full bg-hover px-1.5" title=move || format!("{} tasks", count())>{count}</span>
                 {can_edit.then(|| view! {
                     <div class="relative">
                         <button class="size-11 -m-[15px] grid place-items-center rounded-full text-subtle hover:text-fg" aria-label=format!("Column {name} actions")
@@ -806,9 +842,10 @@ where
                     on_confirm=confirm_delete on_cancel=Callback::new(move |_| confirming.set(false)) />
             </Show>
             <p class="px-1 text-xs leading-[1.5] text-faint">{if logged_sec >= 60 { format!("{} logged", hours_compact(logged_sec)) } else { "Nothing logged".into() }}</p>
-            <div class="flex-1 overflow-y-auto space-y-2 min-h-12">
+            <div data-keep-scroll=format!("col-{}", col_id.get_value()) class="flex-1 overflow-y-auto space-y-2 min-h-12">
                 {move || {
-                    let visible: Vec<Task> = tasks.with_value(|t| t.iter().filter(|x| shows(x)).cloned().collect());
+                    let all = list();
+                    let visible: Vec<Task> = all.iter().filter(|x| shows(x)).cloned().collect();
                     if visible.is_empty() {
                         view! {
                             <div class="flex flex-col items-center gap-1 rounded border border-dashed border-line bg-white/[0.03] px-4 py-6 text-center leading-[1.5]">
@@ -817,7 +854,6 @@ where
                             </div>
                         }.into_any()
                     } else {
-                        let all = tasks.get_value();
                         visible.into_iter().map(|t| {
                             // Dropped on a card: goes just above it.
                             let idx = all.iter().position(|x| x.id == t.id).unwrap_or(0);
@@ -889,7 +925,7 @@ where
         }
     };
     view! {
-        <div draggable=can_edit.then_some("true")
+        <div data-flip=task.id.clone() draggable=can_edit.then_some("true")
             on:dragstart=move |ev: web_sys::DragEvent| {
                 if let Some(dt) = ev.data_transfer() { let _ = dt.set_data("text/plain", &drag_id); }
                 dragging.set(Some(drag_id.clone()));
