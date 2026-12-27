@@ -273,3 +273,11 @@ p { text-align: left; }
 .sec-body :is([class~="border-b"], [class~="border-t"], [class~="border-y"]):is([class*="border-line"], [class*="border-hover"]):not(:is([class~="border-b"], [class~="border-t"], [class~="border-y"]) *) {
   margin-inline: -1.25rem; padding-inline: 1.25rem;
 }
+/* Tables in settings cards: the scroll box spans the whole card and the outer cells keep the 20px inset,
+   so table stripes reach the edges too (rows of a table can't take negative margins). */
+/* Rows inside a fold-out section that is itself a row (Integrations → Push notifications → more keys). */
+.sec-body details:is([class~="border-t"]) :is([class~="border-t"], [class~="border-b"]):is([class*="border-line"]) { margin-inline: -1.25rem; padding-inline: 1.25rem; }
+.sec-body:has(> table) { padding-inline: 0; }
+.sec-body .overflow-x-auto:has(> table) { margin-inline: -1.25rem; }
+.sec-body table :is(th, td):first-child { padding-left: 1.25rem; }
+.sec-body table :is(th, td):last-child { padding-right: 1.25rem; }
