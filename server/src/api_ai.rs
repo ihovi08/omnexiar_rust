@@ -256,6 +256,23 @@ async fn send(key: &str, body: &Value) -> Result<Value, ApiFail> {
     Err(last)
 }
 
+/// Settings → Integrations → Test connection: lists one model with the saved key. Nothing is generated or billed.
+pub async fn check_key(db: &sqlx::PgPool) -> Result<String, String> {
+    let Some(key) = crate::api_secrets::get_secret(db, "ANTHROPIC_API_KEY").await else { return Err("Add the Anthropic API key first.".into()) };
+    let base = std::env::var("ANTHROPIC_BASE_URL").ok().filter(|b| !b.trim().is_empty()).unwrap_or_else(|| API_BASE.into());
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build().map_err(|_| "Couldn't reach Anthropic.".to_string())?;
+    let res = client.get(format!("{}/v1/models?limit=1", base.trim_end_matches('/')))
+        .header("x-api-key", key).header("anthropic-version", "2023-06-01").send().await
+        .map_err(|_| "Couldn't reach Anthropic. Check the server's internet connection.".to_string())?;
+    match res.status().as_u16() {
+        200..=299 => Ok("Connected to Anthropic. The key works.".into()),
+        401 => Err("Anthropic rejected this API key. Check it, or create a new one at console.anthropic.com.".into()),
+        403 => Err("This API key isn't allowed to use the API. Check its permissions at console.anthropic.com.".into()),
+        429 => Ok("The key works, but Anthropic is rate-limiting it right now.".into()),
+        s => Err(format!("Anthropic answered with an error ({s}). Try again in a minute.")),
+    }
+}
+
 // ───────────── Confirm / Cancel (src/lib/actions/assistant.ts) ─────────────
 
 fn proposal_id(b: &Bytes) -> Option<String> {

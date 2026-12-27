@@ -372,14 +372,35 @@ fn integrations_page(d: Value, data: Data) -> AnyView {
         }.into_any()
     };
     let rows_for = move |names: &[&str]| names.iter().filter_map(|n| fields.with_value(|fs| fs.iter().find(|f| s(f, "name") == *n).cloned())).map(row).collect_view();
-    let test = move |g: &'static str| {
-        let text = "Testing connections isn’t available in this version: it would contact the service.".to_string();
-        results.update(|r| { r.retain(|x| x.0 != g); r.push((g.to_string(), false, text.clone())); });
-        crate::settings::tt().error(text);
+    // Test connection (and, for email, a test email): the server contacts the service with the saved key.
+    let testing = RwSignal::new(None::<(String, bool)>);
+    let test = move |g: &'static str, send: bool| {
+        if testing.get_untracked().is_some() { return; }
+        testing.set(Some((g.to_string(), send)));
+        results.update(|r| r.retain(|x| x.0 != g));
+        spawn_local(async move {
+            let res = if g == "email" {
+                api::post::<Value, _>("/api/mail/test", &json!({ "sendTestEmail": send })).await
+            } else {
+                api::post::<Value, _>("/api/settings/integrations/test", &json!({ "group": g })).await
+            };
+            let (ok, text) = match res {
+                Ok(v) => (true, v["ok"].as_str().unwrap_or("Connected.").to_string()),
+                Err(e) if e.signed_out() => { testing.set(None); return; }
+                Err(e) => (false, if e.error.is_empty() { "The test couldn't run. Try again.".to_string() } else { e.error }),
+            };
+            results.update(|r| { r.retain(|x| x.0 != g); r.push((g.to_string(), ok, text)); });
+            testing.set(None);
+        });
     };
+    let busy_on = move |g: &'static str, send: bool| testing.with(|t| t.as_ref().is_some_and(|(x, s)| x == g && *s == send));
     let test_buttons = move |g: &'static str| view! {
-        {(g == "email").then(|| view! { <button type="button" class="btn-secondary btn-sm max-md:hidden" on:click=move |_| test("email")>"Send me a test email"</button> })}
-        <button type="button" class="btn-secondary btn-sm max-md:hidden" on:click=move |_| test(g)>"Test connection"</button>
+        {(g == "email").then(|| view! {
+            <button type="button" class="btn-secondary btn-sm max-md:hidden" disabled=move || testing.get().is_some() on:click=move |_| test("email", true)>
+                {move || if busy_on("email", true) { "Sending…" } else { "Send me a test email" }}</button>
+        })}
+        <button type="button" class="btn-secondary btn-sm max-md:hidden" disabled=move || testing.get().is_some() on:click=move |_| test(g, false)>
+            {move || if busy_on(g, false) { "Testing…" } else { "Test connection" }}</button>
     }.into_any();
     let result = move |g: &'static str| view! {
         {move || results.with(|r| r.iter().find(|x| x.0 == g).cloned()).map(|(_, ok, text)| view! {

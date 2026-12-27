@@ -152,7 +152,7 @@ impl Sec {
     pub fn body(mut self, c: &'static str) -> Self { self.body_class = c; self }
     pub fn id(mut self, id: &'static str) -> Self { self.id = id; self }
     pub fn render(self, children: impl IntoView + 'static) -> AnyView {
-        let body = format!("rounded-xl bg-surface flex-1 flex flex-col min-w-0 {} {}", if self.list { "px-5 py-2" } else { "p-5 gap-3" }, self.body_class);
+        let body = format!("rounded-xl bg-surface flex-1 flex flex-col min-w-0 {} {}", if self.list { "[&>*]:px-5 [&>*:first-child]:rounded-t-xl [&>*:last-child]:rounded-b-xl [&>*:first-child]:pt-4 [&>*:last-child]:pb-4" } else { "p-5 gap-3" }, self.body_class);
         view! {
             <section id=(!self.id.is_empty()).then_some(self.id) class=format!("flex flex-col gap-4 min-w-0 scroll-mt-24 max-md:gap-3 {}", self.class)>
                 <div class="flex items-start gap-3">

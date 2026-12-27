@@ -187,6 +187,21 @@ async fn discovery(issuer: &str, fresh: bool) -> Result<(Discovery, Vec<Jwk>), S
     Ok((doc, keys))
 }
 
+/// Settings → Integrations → Test connection: the saved issuer's discovery document and signing keys.
+pub(crate) async fn check_issuer(db: &sqlx::PgPool) -> Result<String, String> {
+    let Some(issuer) = get_secret(db, "SSO_ISSUER").await else { return Err("Add the identity provider address first.".into()) };
+    let issuer = issuer.trim_end_matches('/').to_string();
+    if !issuer.starts_with("https://") { return Err("The identity provider address must start with https://.".into()); }
+    let (_, keys) = discovery(&issuer, true).await.map_err(|_| format!("Couldn't read the sign-in settings at {issuer}. Check the address."))?;
+    if keys.is_empty() { return Err("Found your provider, but couldn't read its signing keys.".into()); }
+    let mut missing = vec![];
+    for (n, label) in [("SSO_CLIENT_ID", "client ID"), ("SSO_CLIENT_SECRET", "client secret")] {
+        if get_secret(db, n).await.filter(|v| !v.is_empty()).is_none() { missing.push(label); }
+    }
+    if !missing.is_empty() { return Err(format!("Found your provider. Add the {} to finish.", missing.join(" and "))); }
+    Ok("Connected to your identity provider.".into())
+}
+
 /// A key the cache doesn't know yet: the provider rotated its keys (at most once every 30 seconds, like jose).
 async fn refresh_keys(doc: &Discovery) -> Option<Vec<Jwk>> {
     {

@@ -424,6 +424,7 @@ async fn main() {
         .route("/settings/integrations", get(settings_workspace::integrations_page))
         .route("/settings/integrations/remove", post(settings_workspace::remove_key))
         .route("/settings/integrations/set", post(settings_workspace::set_key))
+        .route("/settings/integrations/test", post(settings_workspace::test_integration))
         .route("/settings/integrations/model", post(settings_workspace::set_model))
         .route("/settings/mcp", get(settings_workspace::mcp_page).post(settings_workspace::set_mcp))
         .route("/settings/mcp/tokens", post(settings_workspace::create_token))

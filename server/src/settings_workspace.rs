@@ -315,6 +315,38 @@ pub async fn set_key(State(state): State<Shared>, me: Me, Json(b): Json<SetKeyIn
 }
 
 #[derive(Deserialize)]
+pub struct TestIntegrationIn { group: String }
+
+/// testIntegration(): checks that a saved connection works, for the AI assistant, Wise and single sign-on.
+/// (Email has its own check at /api/mail/test, which can also send a test email.)
+pub async fn test_integration(State(state): State<Shared>, me: Me, Json(b): Json<TestIntegrationIn>) -> ApiResult<Value> {
+    owner(&me)?;
+    throttle(&format!("inttest:{}", me.id), 10, 60)?;
+    let db = &state.db;
+    let r: Result<String, String> = match b.group.as_str() {
+        "assistant" => crate::api_ai::check_key(db).await,
+        "email" => crate::mail::verify_smtp(db).await.map(|_| "Connected to the mail server.".to_string()),
+        "wise" => {
+            if crate::wise_api::token(db).await.is_none() {
+                Err("Add the Wise API token first.".to_string())
+            } else {
+                match crate::wise_api::get(db, "/v2/profiles").await {
+                    Ok(v) => {
+                        let n = v.as_array().map(|a| a.len()).unwrap_or(0);
+                        let env = if crate::wise_api::is_sandbox(db).await { " (sandbox)" } else { "" };
+                        Ok(format!("Connected to Wise{env}: {n} profile{} found.", if n == 1 { "" } else { "s" }))
+                    }
+                    Err(e) => Err(format!("{}.", e.message.trim_end_matches('.'))),
+                }
+            }
+        }
+        "sso" => crate::access_sso::check_issuer(db).await,
+        _ => Err("This integration can't be tested.".to_string()),
+    };
+    match r { Ok(m) => ok(&m), Err(e) => Err(ApiError::bad(e)) }
+}
+
+#[derive(Deserialize)]
 pub struct ModelIn { model: String }
 
 pub async fn set_model(State(state): State<Shared>, me: Me, Json(b): Json<ModelIn>) -> ApiResult<Value> {
