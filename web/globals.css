@@ -268,3 +268,8 @@ p { text-align: left; }
   /* Rows that were separated by a top/bottom line: every other one of them, counted among themselves. */
   :nth-child(even of :is([class~="border-b"], [class~="border-t"], [class~="border-y"]):is([class*="border-line"], [class*="border-hover"])) { background-color: var(--zebra); }
 }
+/* Settings cards: rows reach the card's edges, so a striped row is a full-width band, not a box inside the card.
+   (The card has 20px side padding; each row takes it back and keeps it as its own padding.) */
+.sec-body :is([class~="border-b"], [class~="border-t"], [class~="border-y"]):is([class*="border-line"], [class*="border-hover"]):not(:is([class~="border-b"], [class~="border-t"], [class~="border-y"]) *) {
+  margin-inline: -1.25rem; padding-inline: 1.25rem;
+}
