@@ -3,7 +3,7 @@
 //! (src/app/(app)/settings/*; lib/actions/settings.ts, integrations.ts, integration-keys.ts, mcp.ts, time-settings.ts;
 //! lib/setup-guide.ts, audit-query.ts). Every handler checks the owner role on the server.
 //! Nothing here calls an outside service: Slack, Wise, Anthropic, mail servers and identity providers are
-//! "not connected in this version", and saving an encrypted key needs AES-GCM, which this build doesn't have.
+//! "not connected in this version", and keys are saved encrypted (mail_secrets::seal).
 use crate::settings_account::{audit, check_password, company, iso, iso_opt, modules, ok, owner, read_setting, throttle, write_setting};
 use crate::{auth::Me, shared, util, ApiError, ApiResult, Shared};
 use axum::{
@@ -263,10 +263,55 @@ pub async fn remove_key(State(state): State<Shared>, me: Me, Json(b): Json<Remov
     if b.password.chars().count() > 200 { return Err(ApiError::bad("Invalid input")); }
     check_password(&state.db, "intkeys-pw", &me, &b.password).await?;
     let n = sqlx::query(r#"delete from "IntegrationSecret" where name = $1"#).bind(&b.name).execute(&state.db).await?.rows_affected();
+    crate::mail_secrets::invalidate();
+    crate::wise_secret::invalidate();
     if n == 0 { return ok(&format!("{label} wasn't saved here.")); }
     audit(&state.db, "INTEGRATION_KEY_REMOVED", &me, Some(("", label)), Some("removed")).await;
     let env = std::env::var(&b.name).map(|v| !v.trim().is_empty()).unwrap_or(false);
     ok(&format!("{label} removed.{}", if env { " The server's own value is used again." } else { "" }))
+}
+
+#[derive(Deserialize)]
+pub struct SetKeyIn { name: String, value: String, password: String }
+
+/// setIntegrationKey(): password-checked; the value is encrypted (AES-256-GCM, bound to its name) and used instead
+/// of the server's own (environment) value. Only the last 4 characters of a secret are kept readable, for display.
+pub async fn set_key(State(state): State<Shared>, me: Me, Json(b): Json<SetKeyIn>) -> ApiResult<Value> {
+    owner(&me)?;
+    throttle(&format!("intkeys:{}", me.id), 20, 60)?;
+    if b.name.len() < 3 || b.name.len() > 100 { return Err(ApiError::bad("Invalid input")); }
+    let def = SECRET_DEFS.iter().find(|d| d.0 == b.name);
+    let (label, secret, multiline, options): (&str, bool, bool, &[&str]) = match def {
+        Some(d) => (d.2, d.4, d.5, d.6),
+        None if brand_smtp(&b.name) => ("Mailbox login", true, false, &[]),
+        None => return Err(ApiError::bad("Unknown setting.")),
+    };
+    if b.password.chars().count() > 200 { return Err(ApiError::bad("Invalid input")); }
+    let value = if multiline { b.value.trim().replace("\r\n", "\n") } else { b.value.trim().to_string() };
+    if value.is_empty() { return Err(ApiError::bad(format!("Enter the {}.", label.to_lowercase()))); }
+    if value.chars().count() > 10_000 { return Err(ApiError::bad("That's too long.")); }
+    if !multiline && value.contains('\n') { return Err(ApiError::bad("Enter it on one line.")); }
+    if !options.is_empty() && !options.contains(&value.as_str()) { return Err(ApiError::bad("Choose one of the options.")); }
+    if b.name.starts_with("SMTP_URL") && !(value.starts_with("smtp://") || value.starts_with("smtps://")) {
+        return Err(ApiError::bad("Start it with smtps:// (or smtp://), like smtps://user:password@smtp.example.com:465."));
+    }
+    if b.name == "SSO_ISSUER" && !value.starts_with("https://") { return Err(ApiError::bad("Use the https:// address of your provider.")); }
+    check_password(&state.db, "intkeys-pw", &me, &b.password).await?;
+    let Some(enc) = crate::mail_secrets::seal(&b.name, &value) else {
+        return Err(ApiError::bad("The server has no encryption key (AUTH_SECRET or SECRETS_ENCRYPTION_KEY), so keys can't be saved here."));
+    };
+    let last4: String = if secret { value.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect() } else { String::new() };
+    let hint: Option<String> = (!secret).then(|| value.chars().take(200).collect());
+    sqlx::query(
+        r#"insert into "IntegrationSecret" (name, "valueEnc", last4, hint, "updatedById", "updatedAt") values ($1, $2, $3, $4, $5, now())
+           on conflict (name) do update set "valueEnc" = excluded."valueEnc", last4 = excluded.last4, hint = excluded.hint,
+           "updatedById" = excluded."updatedById", "updatedAt" = now()"#,
+    )
+    .bind(&b.name).bind(&enc).bind(&last4).bind(&hint).bind(&me.id).execute(&state.db).await?;
+    crate::mail_secrets::invalidate();
+    crate::wise_secret::invalidate();
+    audit(&state.db, "INTEGRATION_KEY_SET", &me, Some(("", label)), Some("saved")).await;
+    ok(&format!("{label} saved."))
 }
 
 #[derive(Deserialize)]

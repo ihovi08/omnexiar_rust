@@ -2,7 +2,8 @@
 //! (IntegrationSecret, AES-256-GCM with the secret's name as associated data) first, then the environment variable of
 //! the same name. Values are "v2" (key SECRETS_ENCRYPTION_KEY, 32 bytes base64) or "v1" (key HKDF-SHA256 of
 //! AUTH_SECRET, salt "omnexiar/integration-secrets", info "aes-256-gcm/v1"). Cached for 30 seconds like the Next app,
-//! so a change made in Settings takes effect without a restart. Read only: nothing here writes or logs a value.
+//! so a change made in Settings takes effect without a restart. `seal` encrypts a value for saving; nothing here
+//! writes to the database or logs a value.
 use aes::cipher::{BlockEncrypt, KeyInit};
 use aes::Aes256;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -44,7 +45,6 @@ pub async fn get(db: &sqlx::PgPool, name: &str) -> Option<String> {
 }
 
 /// invalidateSecrets(): call after a key is saved or removed so the next read sees it.
-#[allow(dead_code)]
 pub fn invalidate() { *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None; }
 
 async fn load(db: &sqlx::PgPool) -> Cache {
@@ -141,6 +141,20 @@ fn gcm_ctr(c: &Aes256, j0: [u8; 16], data: &[u8]) -> Vec<u8> {
     }
     out
 }
+/// encryptSecret(): the stored form of `value` — "v2" with SECRETS_ENCRYPTION_KEY when it is set, else "v1" with
+/// the AUTH_SECRET-derived key — sealed to the setting's name. None when the server has neither key.
+pub fn seal(name: &str, value: &str) -> Option<String> {
+    let (v, key) = match dedicated_key() { Some(k) => ("v2", k), None => ("v1", legacy_key()?) };
+    let iv: [u8; 12] = rand::random();
+    let c = Aes256::new((&key).into());
+    let mut j0 = [0u8; 16];
+    j0[..12].copy_from_slice(&iv);
+    j0[15] = 1;
+    let ct = gcm_ctr(&c, j0, value.as_bytes());
+    let tag = gcm_tag(&c, j0, name.as_bytes(), &ct);
+    Some([v.to_string(), STANDARD.encode(iv), STANDARD.encode(tag), STANDARD.encode(ct)].join("."))
+}
+
 fn gcm_open(key: &[u8; 32], iv: &[u8], aad: &[u8], tag: &[u8], ct: &[u8]) -> Option<Vec<u8>> {
     let c = Aes256::new(key.into());
     let mut j0 = [0u8; 16];
@@ -173,5 +187,14 @@ mod tests {
         let plain = gcm_open(&key, &iv, &aad, &tag, &ct).unwrap();
         assert_eq!(plain, hx("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"));
         assert!(gcm_open(&key, &iv, b"other", &tag, &ct).is_none());
+    }
+
+    #[test]
+    fn seal_then_open_round_trips_and_is_bound_to_the_name() {
+        std::env::set_var("AUTH_SECRET", "test-auth-secret-0123456789abcdefghijklmnop");
+        let blob = seal("SMTP_URL", "smtps://u:p@smtp.example.com:465").unwrap();
+        assert_eq!(open("SMTP_URL", &blob).as_deref(), Some("smtps://u:p@smtp.example.com:465"));
+        assert!(open("MAIL_FROM", &blob).is_none());
+        assert_ne!(seal("SMTP_URL", "x").unwrap(), seal("SMTP_URL", "x").unwrap());
     }
 }

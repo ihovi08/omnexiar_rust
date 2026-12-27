@@ -462,22 +462,75 @@ fn integrations_page(d: Value, data: Data) -> AnyView {
         {move || dialog.get().map(|(kind, f)| {
             let close = Callback::new(move |_| dialog.set(None));
             let st = statuses.with_value(|l| stat(l, &s(&f, "name")));
-            if kind == "set" { set_dialog(f, s(&st, "source"), close).into_any() } else { remove_dialog(f, b(&st, "envSet"), close, data).into_any() }
+            if kind == "set" { set_dialog(f, s(&st, "source"), close, data).into_any() } else { remove_dialog(f, b(&st, "envSet"), close, data).into_any() }
         })}
     }.into_any()
 }
 
-/// Set / Replace: saving keys needs encryption the Rust build doesn't have, so the dialog says so.
-fn set_dialog(f: Value, source: String, close: Callback<()>) -> impl IntoView {
+/// Set / Replace: the value is sent once, saved encrypted on the server, and never shown again.
+fn set_dialog(f: Value, source: String, close: Callback<()>, data: Data) -> impl IntoView {
     let title = format!("{} {}", if source == "app" { "Replace" } else { "Set" }, s(&f, "label"));
+    let name = s(&f, "name");
+    let label = s(&f, "label");
+    let secret = b(&f, "secret");
+    let multiline = b(&f, "multiline");
+    let options: Vec<String> = f["options"].as_array().map(|a| a.iter().filter_map(|o| o.as_str().map(String::from)).collect()).unwrap_or_default();
+    let value = RwSignal::new(options.first().cloned().unwrap_or_default());
+    let password = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let submit = move |e: leptos::ev::SubmitEvent| {
+        e.prevent_default();
+        if busy.get_untracked() { return; }
+        busy.set(true);
+        error.set(None);
+        let body = json!({ "name": name, "value": value.get_untracked(), "password": password.get_untracked() });
+        spawn_local(async move {
+            match api::post::<Value, _>("/api/settings/integrations/set", &body).await {
+                Ok(v) => { crate::settings::tt().success(v["ok"].as_str().unwrap_or("Saved.").to_string()); close.run(()); data.refetch(); }
+                Err(e) if e.signed_out() => {}
+                Err(e) => error.set(Some(e.error)),
+            }
+            busy.set(false);
+        });
+    };
+    let field = if !options.is_empty() {
+        view! {
+            <select id="ik-value" class="input max-md:h-12" prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
+                {options.into_iter().map(|o| view! { <option value=o.clone()>{o.clone()}</option> }).collect_view()}
+            </select>
+        }.into_any()
+    } else if multiline {
+        view! {
+            <textarea id="ik-value" class="input min-h-32 py-2 font-mono text-xs" spellcheck="false" autocomplete="off"
+                prop:value=move || value.get() on:input=move |e| value.set(event_target_value(&e))></textarea>
+        }.into_any()
+    } else {
+        view! {
+            <input id="ik-value" class="input max-md:h-12" type=if secret { "password" } else { "text" } spellcheck="false" autocomplete="off"
+                prop:value=move || value.get() on:input=move |e| value.set(event_target_value(&e)) />
+        }.into_any()
+    };
     view! {
         <Modal title=title description=s(&f, "help") size="520" close=close>
-            <div class="flex flex-col gap-4">
-                <p role="status" class="callout">"Saving integration keys isn’t available in this version: keys are stored encrypted, and this build can’t encrypt them yet. Set it in the server’s environment for now."</p>
-                <div class="flex flex-wrap justify-end gap-2 pt-1">
-                    <button type="button" class="btn-secondary" on:click=move |_| close.run(())>"Close"</button>
+            <form on:submit=submit class="flex flex-col gap-4">
+                <div class="flex flex-col gap-1.5">
+                    <label for="ik-value" class="label">{label}</label>
+                    {field}
+                    {secret.then(|| view! { <p class="text-xs leading-[1.5] text-muted">"Saved encrypted. After saving, only the last 4 characters are shown."</p> })}
                 </div>
-            </div>
+                <div class="flex flex-col gap-1.5">
+                    <label for="ik-pw" class="label">"Your password"</label>
+                    <input id="ik-pw" class="input max-md:h-12" type="password" autocomplete="current-password" prop:value=move || password.get()
+                        on:input=move |e| password.set(event_target_value(&e)) aria-invalid=move || error.get().is_some().to_string() aria-describedby="ik-pw-help" />
+                    <p id="ik-pw-help" class="text-xs leading-[1.5] text-muted">"Confirms it’s you. Keys can redirect email and sign-in."</p>
+                    {move || error.get().map(|e| view! { <p role="alert" class="text-xs leading-[1.5] text-delayed">{e}</p> })}
+                </div>
+                <div class="flex flex-wrap justify-end gap-2 pt-1 max-md:flex-col-reverse">
+                    <button type="button" class="btn-secondary" on:click=move |_| close.run(())>"Cancel"</button>
+                    <button type="submit" class="btn-primary" disabled=move || busy.get() || password.get().is_empty() || value.get().trim().is_empty()>{move || if busy.get() { "Saving…" } else { "Save" }}</button>
+                </div>
+            </form>
         </Modal>
     }
 }
