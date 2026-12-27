@@ -413,7 +413,7 @@ fn summary(r: &Reports, ctx: Ctx) -> impl IntoView {
                                 <tr>
                                     <th class="text-left font-normal text-muted w-[180px]"><span class="sr-only">"Person"</span></th>
                                     {heat.days.iter().map(|d| view! { <th class="font-normal text-muted py-1">{d.clone()}</th> }).collect_view()}
-                                    <th class="text-right font-normal text-muted w-[110px]">"Total"</th>
+                                    <th class="text-right font-normal text-muted w-[124px]">"Total"</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -422,7 +422,7 @@ fn summary(r: &Reports, ctx: Ctx) -> impl IntoView {
                                         <th scope="row" class="text-left font-normal"><span class="flex items-center gap-2">{initials_dot(&p.name)}<span class="truncate">{p.name.clone()}</span></span></th>
                                         {p.cells.iter().map(|c| view! { <td class=format!("h-8 rounded-md text-center tabular-nums {}", c.cls)>{c.text.clone()}</td> }).collect_view()}
                                         // Spans, not <p>: globals.css left-aligns every paragraph, which would pull the totals off the right edge.
-                                        <td class="text-right"><span class="block tabular-nums">{p.total.clone()}</span><span class=format!("block {}", p.status_cls)>{p.status.clone()}</span></td>
+                                        <td class="text-right"><span class="block tabular-nums">{p.total.clone()}</span><span class=format!("block whitespace-nowrap {}", p.status_cls)>{p.status.clone()}</span></td>
                                     </tr>
                                 }).collect_view()}
                             </tbody>
