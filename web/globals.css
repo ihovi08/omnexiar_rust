@@ -126,7 +126,8 @@ body { background: var(--color-ink); color: var(--color-fg); }
    A card directly in the row stretches; in a stacked column, the last card grows to the row's bottom. */
 @utility row-stretch {
   align-items: stretch;
-  & > :not(.card) { display: flex; flex-direction: column; }
+  /* …but never un-hide a child that is hidden at some screen sizes (phone-only card lists, desktop-only tables). */
+  & > :not(.card, .hidden, .sm\:hidden, .md\:hidden, .lg\:hidden, .xl\:hidden, .max-sm\:hidden, .max-md\:hidden, .max-lg\:hidden, .max-xl\:hidden) { display: flex; flex-direction: column; }
   & > :not(.card) > .card:last-child { flex: 1 1 auto; }
 }
 @utility selected { @apply bg-brand-subtle border-selected; }
@@ -263,10 +264,12 @@ p { text-align: left; }
 .sheet-row:nth-child(even of .sheet-row) { background: #2e2e2e; }
 /* Zebra rows: in the base layer, so a row's own background (selected, hover, status) still wins. */
 @layer base {
-  tbody > tr:nth-child(even) { background-color: var(--zebra); }
+  /* --row-bg: the row's own fill, so a pinned (sticky) cell can paint the same colour over the card. */
+  tr { --row-bg: transparent; }
+  tbody > tr:nth-child(even) { background-color: var(--zebra); --row-bg: var(--zebra); }
   [class*="divide-y"] > :nth-child(even) { background-color: var(--zebra); }
   /* Rows that were separated by a top/bottom line: every other one of them, counted among themselves. */
-  :nth-child(even of :is([class~="border-b"], [class~="border-t"], [class~="border-y"]):is([class*="border-line"], [class*="border-hover"])) { background-color: var(--zebra); }
+  :nth-child(even of :is([class~="border-b"], [class~="border-t"], [class~="border-y"]):is([class*="border-line"], [class*="border-hover"])) { background-color: var(--zebra); --row-bg: var(--zebra); }
 }
 /* Cards with striped rows: each row takes back the card's side padding and keeps it as its own, so a stripe is a
    full-width band, not a box floating inside the card. --row-x is the card's side padding. */
@@ -280,6 +283,22 @@ p { text-align: left; }
 .sec-body details:is([class~="border-t"]) :is([class~="border-t"], [class~="border-b"]):is([class*="border-line"]) { margin-inline: -1.25rem; padding-inline: 1.25rem; }
 /* Tables: the table (or its scroll box) spans the whole card and the outer cells keep the inset; rows of a table
    can't take negative margins. */
+/* Phones: in a sideways-scrolling number table (Payroll, Budgets, Profit) the first column stays put, so you always
+   see whose row you're reading. The cell gets the card's fill, plus the stripe on striped rows. */
+@media (max-width: 767px) {
+  .phone-pin-first > table :is(th, td):first-child { position: sticky; left: 0; z-index: 1; background-color: var(--color-surface); box-shadow: 8px 0 8px -8px rgb(0 0 0 / 0.6);
+    width: 9.5rem; min-width: 9.5rem; max-width: 9.5rem; overflow: hidden; }
+  /* The pinned column is narrow on phones: long names and titles end in "…" instead of pushing the numbers away. */
+  .phone-pin-first > table :is(th, td):first-child :is(p, span, a, div):not(:has(*)) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* (A heading cell spanning the row isn't pinned or narrowed: its text pins itself with a sticky span.) */
+  .phone-pin-first > table tr > [colspan]:only-child { position: static; width: auto; min-width: 0; max-width: none; overflow: visible; box-shadow: none; background: none; }
+  /* The narrower first column frees room, so the table needs less sideways scrolling. */
+  .phone-pin-first > table { min-width: 0; width: max-content; }
+  /* The pinned cell shows its row's fill on top of the card's: --row-bg is set by the stripe and selection rules. */
+  .phone-pin-first > table > tbody > tr > :first-child { background-image: linear-gradient(var(--row-bg), var(--row-bg)); }
+  .phone-pin-first > table > thead[class*="bg-surface-2"] :is(th, td):first-child { background-color: var(--color-surface-2); }
+}
+tr[class~="bg-brand-subtle"] { --row-bg: var(--color-brand-subtle); }
 /* Tile grids (cells with gaps between them, like Reports → Who worked when): no stripes, they'd only show in the gaps. */
 table[class*="border-separate"] > tbody > tr { background-color: transparent; }
 .sec-body:has(> table) { padding-inline: 0; }

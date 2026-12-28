@@ -309,7 +309,29 @@ fn list_view(d: Value, open: RwSignal<HashSet<String>>, dlg: RwSignal<Option<Dlg
                             }).collect_view()}
                         </ul>
                     })}
-                    <div class="card overflow-x-auto">
+                    // Phones: one card per contract (title, client, status, signatures, last activity).
+                    {(!contracts.is_empty()).then({ let list = contracts.clone(); move || view! {
+                        <ul class="md:hidden flex flex-col gap-2" aria-label="Contracts">
+                            {list.into_iter().map(|c| {
+                                let client = c["client"].as_str().unwrap_or("").to_string();
+                                let sig = (n(&c, "signers") > 0).then(|| format!("{}/{} signed", n(&c, "signed"), n(&c, "signers")));
+                                let meta: Vec<String> = [Some(client).filter(|x| !x.is_empty()), sig, Some(s(&c, "lastActivity")).filter(|x| !x.is_empty())].into_iter().flatten().collect();
+                                let meta = meta.join(" · ");
+                                let (href_to, title, label) = (format!("/contracts/{}", s(&c, "id")), s(&c, "title"), s(&c, "statusLabel"));
+                                let tag_cls = format!("tag leading-[1.3] font-medium shrink-0 {}", status_style(&s(&c, "status")));
+                                view! {
+                                    <li><A href=href_to attr:class="card block p-4 active:bg-surface-2">
+                                        <span class="flex items-start gap-3">
+                                            <span class="min-w-0 flex-1 text-[15px] leading-[1.4] font-semibold line-clamp-2 break-words">{title}</span>
+                                            <span class=tag_cls>{label}</span>
+                                        </span>
+                                        <span class="block text-[13px] leading-[1.5] text-muted mt-1 truncate">{meta}</span>
+                                    </A></li>
+                                }
+                            }).collect_view()}
+                        </ul>
+                    }})}
+                    <div class=if contracts.is_empty() { "card overflow-x-auto" } else { "card overflow-x-auto max-md:hidden" }>
                         <table class="w-full min-w-[940px] text-sm table-fixed">
                             <thead class="bg-surface-2/60">
                                 <tr>{cols.into_iter().map(|(l, c)| view! { <th class=format!("text-left text-xs leading-[1.3] font-semibold text-faint h-9 {c}")>{l}</th> }).collect_view()}</tr>

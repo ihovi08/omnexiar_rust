@@ -109,7 +109,7 @@ fn Payroll(d: Value, reload: Callback<()>) -> impl IntoView {
                 </article>
             }).collect_view()}
         </div>
-        <div class="card overflow-x-auto">
+        <div class="card overflow-x-auto phone-pin-first">
             <table class="w-full text-sm min-w-[1000px] table-fixed">
                 <colgroup><col /><col class="w-[186px]" /><col class="w-[156px]" /><col class="w-[156px]" /><col class="w-[136px]" /><col class="w-[56px]" /></colgroup>
                 <thead class="bg-surface-2/60"><tr>

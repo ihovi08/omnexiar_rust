@@ -230,7 +230,41 @@ fn InvoicesTab(d: Value, options: Value, reload: Callback<()>, new_open: RwSigna
                     }).collect_view()}
                 </nav>
                 <div class="flex flex-col lg:flex-row gap-4 row-stretch">
-                    <div class="card flex-1 min-w-0 w-full overflow-x-auto">
+                    // Phones: one card per invoice, so the amount and status show without swiping sideways.
+                    <ul class="md:hidden flex flex-col gap-2 w-full" aria-label="Invoices">
+                        {{ let (f3, sel3) = (f2.clone(), selected.clone()); rows.clone().into_iter().map(move |r| {
+                            let id = s(&r, "id");
+                            let active = id == sel3;
+                            let due = s(&r, "due");
+                            let late = b(&r, "overdue");
+                            let (client, line2, tag_cls, tag, amount) = (s(&r, "client"), format!("{} · {}", s(&r, "number"), s(&r, "project")), s(&r, "tagClass"), s(&r, "tag"), s(&r, "amount"));
+                            let part = r["partDue"].as_str().map(|p| p.to_string());
+                            let due_line = (!due.is_empty() && due != "—").then(|| format!("Due {due}"));
+                            let href_to = href(&f3, Some(&id));
+                            view! {
+                                <li><A href=href_to scroll=false attr:aria-current=active.then_some("true")
+                                    attr:class=if active { "card block p-4 ring-1 ring-brand bg-brand-subtle" } else { "card block p-4 active:bg-surface-2" }>
+                                    <span class="flex items-start gap-3">
+                                        <span class="min-w-0 flex-1">
+                                            <span class="block text-[15px] leading-[1.4] font-semibold truncate">{client}</span>
+                                            <span class="block text-[13px] leading-[1.5] text-muted truncate">{line2}</span>
+                                        </span>
+                                        <span class=tag_cls>{tag}</span>
+                                    </span>
+                                    <span class="flex items-baseline gap-2 mt-2">
+                                        <span class="text-[15px] leading-[1.4] font-semibold tabular-nums">{amount}</span>
+                                        <span class="text-[13px] text-faint">"ex VAT"</span>
+                                        {due_line.map(|d| view! {
+                                            <span class=if late { "ml-auto text-[13px] leading-[1.5] text-delayed" } else { "ml-auto text-[13px] leading-[1.5] text-muted" }>{d}</span>
+                                        })}
+                                    </span>
+                                    {part.map(|p| view! { <span class="block text-[13px] leading-[1.5] text-faint">{p}</span> })}
+                                </A></li>
+                            }
+                        }).collect_view() }}
+                        {rows.is_empty().then(|| { let l = format!("No {} invoices.", label_of(&filter)); view! { <li class="card p-6 text-center text-sm text-muted">{l}</li> } })}
+                    </ul>
+                    <div class="card flex-1 min-w-0 w-full overflow-x-auto max-md:hidden">
                         <table class="w-full min-w-[720px] text-xs table-fixed">
                             <caption class="sr-only">{if filter == "all" { "Invoices".to_string() } else { format!("Invoices · {}", label_of(&filter)) }}</caption>
                             <thead class="bg-surface-2">

@@ -143,7 +143,7 @@ fn Body(d: Value) -> impl IntoView {
                     view! { <p class="px-6 pb-6 text-xs text-muted">{s(&d, "empty")}</p> }.into_any()
                 } else {
                     view! {
-                        <div class="overflow-x-auto">
+                        <div class="overflow-x-auto phone-pin-first">
                             <table class="w-full min-w-[760px] text-left">
                                 <thead class="bg-surface-2">
                                     <tr class="text-xs leading-[1.3] font-medium text-muted">

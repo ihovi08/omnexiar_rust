@@ -93,7 +93,7 @@ fn Body(d: Value, reload: Callback<()>) -> impl IntoView {
                         view! { <p class="px-5 pb-6 text-xs text-muted">{s(&d, "empty")}</p> }.into_any()
                     } else {
                         view! {
-                            <div class="overflow-x-auto">
+                            <div class="overflow-x-auto phone-pin-first">
                                 <table class="w-full min-w-[680px] text-left">
                                     <thead class="bg-surface-2">
                                         <tr class="text-xs leading-[1.3] font-medium text-muted">
@@ -106,7 +106,7 @@ fn Body(d: Value, reload: Callback<()>) -> impl IntoView {
                                     </thead>
                                     {groups.iter().map(|g| view! {
                                         <tbody>
-                                            <tr><th scope="colgroup" colspan="5" class="pt-5 pb-2 pl-5 text-sm leading-[1.4] font-semibold text-left">{s(g, "title")}</th></tr>
+                                            <tr><th scope="colgroup" colspan="5" class="pt-5 pb-2 pl-5 text-sm leading-[1.4] font-semibold text-left"><span class="sticky left-5">{s(g, "title")}</span></th></tr>
                                             {arr(g, "rows").iter().map(row).collect_view()}
                                         </tbody>
                                     }).collect_view()}

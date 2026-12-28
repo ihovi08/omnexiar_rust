@@ -174,8 +174,42 @@ fn table(d: &Value, open: RwSignal<Option<String>>, reload: Callback<()>) -> imp
     let admin = b(d, "canManage");
     let people = d["people"].as_array().cloned().unwrap_or_default();
     let t = ui::toasts();
+    let phone = people.clone();
+    let me2 = me_id.clone();
     view! {
-        <div class="card overflow-x-auto">
+        // Phones: one card per person; tapping opens the same details dialog (role, manager, 2FA and pay live there).
+        <ul class="md:hidden flex flex-col gap-2" aria-label="Members">
+            {phone.into_iter().map(|u| {
+                let id = s(&u, "id");
+                let name = s(&u, "name");
+                let active = b(&u, "active");
+                let you = id == me2;
+                let sub_line = format!("{}{}", os(&u, "title").map(|t| format!("{t} · ")).unwrap_or_default(), s(&u, "email"));
+                let hours = u["weekSec"].as_f64().map(|w| format!("{:.1} h this week", w / 3600.0));
+                let role = role_label(&s(&u, "role")).to_string();
+                view! {
+                    <li><button type="button" aria-haspopup="dialog" on:click=move |_| open.set(Some(id.clone()))
+                        class=if active { "card w-full p-4 flex items-center gap-3 text-left active:bg-surface-2" } else { "card w-full p-4 flex items-center gap-3 text-left opacity-50" }>
+                        <span class="relative shrink-0">
+                            <Avatar name=name.clone() size=40 photo=os(&u, "photo") />
+                            {b(&u, "online").then(|| view! { <span class="absolute right-0 bottom-0 size-2.5 rounded-full bg-delivered ring-2 ring-surface" aria-label="Online"></span> })}
+                        </span>
+                        <span class="min-w-0 flex-1">
+                            <span class="block text-[15px] leading-[1.4] font-semibold truncate">{name}{you.then(|| view! { <span class="text-muted font-normal">" (you)"</span> })}</span>
+                            <span class="block text-[13px] leading-[1.5] text-muted truncate">{sub_line}</span>
+                            <span class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-[13px] leading-[1.5] text-faint">
+                                <span class="tag-new">{role.to_lowercase()}</span>
+                                {b(&u, "subcontractor").then(|| view! { <span class="tag-violet">"Contractor"</span> })}
+                                {(!active).then(|| view! { <span class="tag-new">"deactivated"</span> })}
+                                {hours.map(|h| view! { <span class="tabular-nums">{h}</span> })}
+                            </span>
+                        </span>
+                        <Svg html=lucide(lucide::CHEVRON_RIGHT, "size-4 text-faint shrink-0") />
+                    </button></li>
+                }
+            }).collect_view()}
+        </ul>
+        <div class="card overflow-x-auto max-md:hidden">
             <table class="w-full text-sm min-w-[720px]">
                 <thead class="bg-surface-2">
                     <tr class="text-left">
