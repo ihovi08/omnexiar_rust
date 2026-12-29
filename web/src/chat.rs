@@ -50,27 +50,65 @@ pub fn ChatIndex() -> impl IntoView {
     }
 }
 
-/// /chat/:id — a fresh view per chat, so nothing from the previous chat lingers.
+// ───────────── Switching chats ─────────────
+// Chats opened (or pointed at) in this tab are kept here, so going back to one shows it at once while a poll catches
+// it up, as a desktop messenger does. A chat that isn't here yet keeps the current one on screen until it arrives.
+// Cleared on sign-out (an expired session reloads the page anyway).
+thread_local! {
+    static PAGES: std::cell::RefCell<HashMap<String, Page>> = Default::default();
+    static LOADING: std::cell::RefCell<HashSet<String>> = Default::default();
+    static NAV_SCROLL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    static FILTER: std::cell::Cell<&'static str> = const { std::cell::Cell::new("all") };
+}
+
+/// Forgets the chats kept for quick switching (sign-out).
+pub fn forget() {
+    PAGES.with(|m| m.borrow_mut().clear());
+    NAV_SCROLL.with(|c| c.set(0));
+    FILTER.with(|c| c.set("all"));
+}
+
+fn kept(id: &str) -> Option<Page> { PAGES.with(|m| m.borrow().get(id).cloned()) }
+
+async fn load(id: &str) -> Result<Page, api::ApiErr> {
+    let r = api::get::<Page>(&format!("/api/chat/channels/{id}")).await;
+    if let Ok(p) = &r { PAGES.with(|m| m.borrow_mut().insert(id.to_string(), p.clone())); }
+    r
+}
+
+/// Loads a chat in the background before it is opened (pointer over its row, or the first few in the list).
+fn preload(id: String) {
+    if kept(&id).is_some() || !LOADING.with(|l| l.borrow_mut().insert(id.clone())) { return; }
+    spawn_local(async move {
+        let _ = load(&id).await;
+        LOADING.with(|l| l.borrow_mut().remove(&id));
+    });
+}
+
+/// /chat/:id: one chat at a time; switching shows the next chat as soon as it is here, with nothing blanked between.
 #[component]
 pub fn ChatRoute() -> impl IntoView {
     let params = use_params_map();
     let id = Memo::new(move |_| params.read().get("id").unwrap_or_default());
-    move || { let id = id.get(); view! { <ChatView id=id /> } }
-}
-
-#[component]
-fn ChatView(id: String) -> impl IntoView {
-    let page = RwSignal::new(None::<Result<Page, api::ApiErr>>);
-    let url = format!("/api/chat/channels/{id}");
-    spawn_local(async move {
-        let r = api::get::<Page>(&url).await;
-        page.try_set(Some(r));
+    let shown = RwSignal::new(None::<(String, Result<Page, api::ApiErr>)>);
+    Effect::new(move |_| {
+        let want = id.get();
+        if shown.with_untracked(|s| s.as_ref().is_some_and(|(i, _)| *i == want)) { return; }
+        if let Some(p) = kept(&want) { shown.set(Some((want, Ok(p)))); return; }
+        spawn_local(async move {
+            let r = load(&want).await;
+            if id.try_get_untracked().as_deref() == Some(want.as_str()) { shown.try_set(Some((want, r))); }
+        });
     });
-    move || match page.get() {
+    let key = Memo::new(move |_| shown.with(|s| s.as_ref().map(|(i, r)| (i.clone(), r.is_ok()))));
+    move || match key.get() {
         None => skeleton().into_any(),
-        Some(Err(e)) if e.status == 404 => not_found().into_any(),
-        Some(Err(e)) => view! { <div class="page">{recovery("error", ci::XCIRCLE_FILL, "Couldn’t open this chat".into(), Some(e.error), None)}</div> }.into_any(),
-        Some(Ok(p)) => view! { <Chat p=p /> }.into_any(),
+        Some(_) => match shown.get_untracked().map(|(_, r)| r) {
+            Some(Ok(p)) => view! { <Chat p=p /> }.into_any(),
+            Some(Err(e)) if e.status == 404 => not_found().into_any(),
+            Some(Err(e)) => view! { <div class="page">{recovery("error", ci::XCIRCLE_FILL, "Couldn’t open this chat".into(), Some(e.error), None)}</div> }.into_any(),
+            None => skeleton().into_any(),
+        },
     }
 }
 
@@ -325,8 +363,9 @@ fn Chat(p: Page) -> impl IntoView {
     let members_open = RwSignal::new(false);
     let new_channel = RwSignal::new(false);
     let deleting = RwSignal::new(None::<NavItem>);
-    let filter = RwSignal::new("all");
+    let filter = RwSignal::new(FILTER.with(|c| c.get()));
     let show_nav = RwSignal::new(false);
+    let nav_list = NodeRef::<leptos::html::Div>::new();
     let row_menu = RwSignal::new(None::<String>);
     let new_chat = RwSignal::new(false);
     // Navigation from async work (the router context isn't there once the task runs).
@@ -435,6 +474,7 @@ fn Chat(p: Page) -> impl IntoView {
     };
     let nav_ticks = StoredValue::new(0u32);
     let poll_nav_live = poll_nav.clone();
+    let poll_nav_first = poll_nav.clone();
     let h2 = set_interval_with_handle(move || {
         nav_ticks.update_value(|t| *t += 1);
         if !crate::live::connected() || nav_ticks.get_value() % 3 == 0 { poll_nav(); }
@@ -462,6 +502,32 @@ fn Chat(p: Page) -> impl IntoView {
         }
     });
     on_cleanup(move || { if let Some(h) = h1 { h.clear() } if let Some(h) = h2 { h.clear() } });
+    // Opened from what this tab kept: catch up at once. Then load the next few chats in the list ahead of a click.
+    poll();
+    set_timeout(move || { if nav_busy.try_get_value().is_some() { poll_nav_first(); } }, Duration::from_millis(150));
+    set_timeout(move || {
+        let ids: Vec<String> = s.nav.try_with_untracked(|n| n.iter().take(8).map(|x| x.id.clone()).collect()).unwrap_or_default();
+        for id in ids { preload(id); }
+    }, Duration::from_millis(1200));
+    request_animation_frame(move || if let Some(el) = nav_list.get_untracked() { el.set_scroll_top(NAV_SCROLL.with(|c| c.get())); });
+    on_cleanup(move || {
+        if let Some(el) = nav_list.get_untracked() { NAV_SCROLL.with(|c| c.set(el.scroll_top())); }
+        if let Some(f) = filter.try_get_untracked() { FILTER.with(|c| c.set(f)); }
+        // Keep the chat as it was left, read up to its last message, for the next time it is opened.
+        let (Some(cid), Some(list)) = (s.cid.try_get_value(), s.messages.try_get_untracked()) else { return };
+        // The chat list is the same in every chat: the newest copy goes to all of them.
+        if let Some(n) = s.nav.try_get_untracked() { PAGES.with(|m| for p in m.borrow_mut().values_mut() { p.nav = n.clone(); }); }
+        PAGES.with(|m| if let Some(p) = m.borrow_mut().get_mut(&cid) {
+            p.last_read_at = list.last().map(|x| x.created_at.clone()).or(p.last_read_at.take());
+            p.messages = list;
+            if let Some(v) = version.try_get_value() { p.v = v; }
+            if let Some(x) = members.try_get_untracked() { p.members = x; }
+            if let Some(x) = has_more.try_get_untracked() { p.has_more = x; }
+            if let Some(x) = others_read.try_get_untracked() { p.others_read_at = x; }
+            if let Some(x) = s.notices.try_get_untracked() { p.notices = x; }
+            if let Some(x) = s.file_count.try_get_untracked() { p.file_count = x; }
+        });
+    });
 
     // Shared cards: resolve the ones not seen yet (as this viewer may see them).
     let asked = StoredValue::new(HashSet::<String>::new());
@@ -561,6 +627,7 @@ fn Chat(p: Page) -> impl IntoView {
                 };
                 let att_icon = n.last.as_ref().filter(|l| l.body.is_empty()).and_then(|l| l.attachment.as_ref()).map(|a| if a.kind == "IMAGE" { ci::IMAGE_FILL } else { ci::PAPERCLIP_FILL });
                 let (id1, id2, id3, id4) = (n.id.clone(), n.id.clone(), n.id.clone(), n.id.clone());
+                let (id5, id6) = (n.id.clone(), n.id.clone());
                 let n2 = n.clone();
                 let can_pin = !n.always_pinned;
                 let menu_open = move || row_menu.get().as_deref() == Some(id1.as_str());
@@ -568,7 +635,7 @@ fn Chat(p: Page) -> impl IntoView {
                 let name = n.name.clone();
                 let more_label = format!("More options for {}", n.name);
                 view! {
-                    <div class="group relative">
+                    <div class="group relative" on:pointerenter=move |_| preload(id5.clone()) on:touchstart=move |_| preload(id6.clone())>
                         <A href=format!("/chat/{}", n.id) attr:aria-current=active.then_some("page") on:click=move |_| show_nav.set(false)
                             attr:class=if active { "flex items-center gap-2.5 px-2.5 py-2 rounded-lg border bg-brand-subtle border-selected" } else { "flex items-center gap-2.5 px-2.5 py-2 rounded-lg border border-transparent hover:bg-surface-2" }>
                             {if n.is_direct { view! { <Av name=n.name.clone() size=36 online=on_sig photo=n.photo.clone() /> }.into_any() } else { channel_avatar(n.is_private, 36).into_any() }}
@@ -729,7 +796,7 @@ fn Chat(p: Page) -> impl IntoView {
                         </button>
                     } }).collect_view()}
                 </div>
-                <div class="flex-1 overflow-y-auto px-3 pb-3">{chat_list}</div>
+                <div node_ref=nav_list class="flex-1 overflow-y-auto px-3 pb-3">{chat_list}</div>
             </aside>
 
             <section class="flex-1 flex flex-col min-w-0 bg-ink">

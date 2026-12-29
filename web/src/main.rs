@@ -321,6 +321,7 @@ fn Shell(children: Children) -> impl IntoView {
         let navigate = navigate.clone();
         spawn_local(async move {
             let _ = api::post::<Value, _>("/api/auth/logout", &json!({})).await;
+            crate::chat::forget();
             navigate("/login", Default::default());
         });
     };
