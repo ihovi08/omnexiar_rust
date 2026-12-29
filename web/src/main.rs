@@ -80,6 +80,7 @@ use serde_json::{json, Value};
 fn main() {
     console_error_panic_hook::set_once();
     live_ui::install_reporter();
+    api::watch_visits();
     leptos::mount::mount_to_body(App);
 }
 
@@ -292,7 +293,10 @@ fn Shell(children: Children) -> impl IntoView {
         if let Ok(m) = api::get::<Me>("/api/me").await {
             // === e2ee === this browser's encryption keys (once per session; the shell stays mounted).
             if !m.id.is_empty() { let uid = m.id.clone(); spawn_local(async move { e2ee_ui::boot(&uid).await; }); }
+            // The menu's screens, loaded ahead in the background (the client portal loads other data).
+            let warm: Vec<&'static str> = if m.role == "CLIENT" { vec![] } else { nav_for(Some(&m)).into_iter().map(|x| x.1).collect() };
             me.set(Some(m));
+            api::warm_screens(warm);
         }
     });
     let location = use_location();
@@ -322,6 +326,7 @@ fn Shell(children: Children) -> impl IntoView {
         spawn_local(async move {
             let _ = api::post::<Value, _>("/api/auth/logout", &json!({})).await;
             crate::chat::forget();
+            api::forget_kept();
             navigate("/login", Default::default());
         });
     };

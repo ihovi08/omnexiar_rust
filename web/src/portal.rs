@@ -88,13 +88,11 @@ fn load(url: String) -> (RwSignal<Option<Value>>, RwSignal<Option<String>>, Call
     Effect::new(move |_| {
         tick.track();
         let url = url.clone();
-        spawn_local(async move {
-            match api::get::<Value>(&url).await {
+        api::load::<Value>(&url, move |r| match r {
                 Ok(v) => { error.try_set(None); data.try_set(Some(v)); }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     });
     (data, error, Callback::new(move |_| tick.update(|t| *t += 1)))
 }

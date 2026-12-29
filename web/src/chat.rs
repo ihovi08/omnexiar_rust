@@ -37,11 +37,15 @@ fn skeleton() -> impl IntoView {
 pub fn ChatIndex() -> impl IntoView {
     let error = RwSignal::new(None::<api::ApiErr>);
     let navigate = use_navigate();
-    spawn_local(async move {
-        match api::get::<Value>("/api/chat").await {
-            Ok(v) => navigate(&format!("/chat/{}", v["id"].as_str().unwrap_or_default()), NavigateOptions { replace: true, ..Default::default() }),
-            Err(e) => { error.try_set(Some(e)); }
+    // The chat to open is usually known from before: go there at once (a different answer moves on, if still here).
+    let here = StoredValue::new(());
+    api::load::<Value>("/api/chat", move |r| match r {
+        Ok(v) => {
+            if here.try_get_value().is_none() { return; }
+            let id = v["id"].as_str().unwrap_or_default().to_string();
+            navigate(&format!("/chat/{id}"), NavigateOptions { replace: true, ..Default::default() });
         }
+        Err(e) => { error.try_set(Some(e)); }
     });
     move || match error.get() {
         None => skeleton().into_any(),
@@ -76,8 +80,9 @@ async fn load(id: &str) -> Result<Page, api::ApiErr> {
     r
 }
 
-/// Loads a chat in the background before it is opened (pointer over its row, or the first few in the list).
-fn preload(id: String) {
+/// Loads a chat in the background before it is opened (pointer over its row, the first few in the list, or the one
+/// /chat opens, warmed with the other screens).
+pub(crate) fn preload(id: String) {
     if kept(&id).is_some() || !LOADING.with(|l| l.borrow_mut().insert(id.clone())) { return; }
     spawn_local(async move {
         let _ = load(&id).await;

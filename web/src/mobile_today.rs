@@ -115,9 +115,7 @@ fn start_task(id: String, title: String, toasts: ui::Toasts) {
 pub fn TodayPhone(o: Value) -> impl IntoView {
     let toasts = ui::toasts();
     let t = RwSignal::new(None::<Value>);
-    let load = move || spawn_local(async move {
-        if let Ok(v) = api::get::<Value>("/api/mobile/today").await { t.try_set(Some(v)); }
-    });
+    let load = move || api::load::<Value>("/api/mobile/today", move |r| if let Ok(v) = r { t.try_set(Some(v)); });
     load();
     let ev = window_event_listener(leptos::ev::Custom::<web_sys::Event>::new("omx:timer"), move |_| load());
     on_cleanup(move || ev.remove());

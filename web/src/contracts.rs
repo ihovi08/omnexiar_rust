@@ -102,15 +102,15 @@ pub fn ContractsList() -> impl IntoView {
         tick.track();
         let me = seq.get_value() + 1;
         seq.set_value(me);
-        spawn_local(async move {
+        {
             let url = match f { Some(f) => format!("/api/contracts?folder={}", enc(&f)), None => "/api/contracts".into() };
-            let r = api::get::<Value>(&url).await;
+            api::load::<Value>(&url, move |r| {
             if seq.try_get_value() != Some(me) { return; }
             match r {
                 Ok(v) => { err.try_set(None); data.try_set(Some(v)); }
                 Err(e) => if !e.signed_out() { err.try_set(Some(e.error)); },
             }
-        });
+        }); };
     });
     let reload = Callback::new(move |_| tick.update(|t| *t += 1));
     let dlg = RwSignal::new(None::<Dlg>);
@@ -500,14 +500,14 @@ pub fn ContractPage() -> impl IntoView {
         tick.track();
         let me = seq.get_value() + 1;
         seq.set_value(me);
-        spawn_local(async move {
-            let r = api::get::<Value>(&format!("/api/contracts/{}", enc(&id))).await;
+        {
+            api::load::<Value>(&format!("/api/contracts/{}", enc(&id)), move |r| {
             if seq.try_get_value() != Some(me) { return; }
             match r {
                 Ok(v) => { document().set_title(&s(&v, "title")); err.try_set(None); data.try_set(Some(v)); }
                 Err(e) => if !e.signed_out() { document().set_title("Contract"); err.try_set(Some((e.status, e.error))); },
             }
-        });
+        }); };
     });
     let reload = Callback::new(move |_| tick.update(|t| *t += 1));
     let ask = RwSignal::new(None::<Ask>);

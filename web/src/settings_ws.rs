@@ -22,7 +22,7 @@ const SHIELD_ALERT: &str = r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.6
 
 /// Loads `path` and renders the page with the answer; a refused page goes back to Account & security.
 pub(crate) fn load(path: &'static str, render: fn(Value, Data) -> AnyView) -> AnyView {
-    let data: Data = LocalResource::new(move || api::get::<Value>(path));
+    let data: Data = api::resource(path);
     view! {
         // While loading: a placeholder in the shape of what comes.
         {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}

@@ -118,7 +118,7 @@ fn times_label(k: &str) -> &'static str {
 /// The Times header with "My expenses" active (timesTabItems).
 fn times_header() -> impl IntoView {
     let tabs = RwSignal::new(None::<Tabs>);
-    spawn_local(async move { if let Ok(t) = api::get::<Tabs>("/api/times/tabs").await { tabs.try_set(Some(t)); } });
+    api::load::<Tabs>("/api/times/tabs", move |r| if let Ok(t) = r { tabs.try_set(Some(t)); });
     view! {
         <div class="flex flex-wrap lg:flex-nowrap items-start gap-4 [&>*:not(:first-child)]:shrink-0">
             <div class="mr-auto min-w-0 lg:flex-1">

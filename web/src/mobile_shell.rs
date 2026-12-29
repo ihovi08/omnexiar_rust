@@ -228,9 +228,7 @@ fn shell_data() -> ShellData {
     if let Some(d) = use_context::<ShellData>() { return d; }
     let d = ShellData(RwSignal::new(Value::Null));
     provide_context(d);
-    let load = move || spawn_local(async move {
-        if let Ok(v) = api::get::<Value>("/api/mobile/shell").await { d.0.try_set(v); }
-    });
+    let load = move || api::load::<Value>("/api/mobile/shell", move |r| if let Ok(v) = r { d.0.try_set(v); });
     load();
     let location = use_location();
     // Re-read on every navigation (a page may have started or stopped a timer), every 30 seconds, and on demand.
@@ -379,6 +377,7 @@ fn AccountSheet(on_close: Callback<()>) -> impl IntoView {
         spawn_local(async move {
             let _ = api::post::<Value, _>("/api/auth/logout", &json!({})).await;
             crate::chat::forget();
+            api::forget_kept();
             navigate("/login", Default::default());
         });
     });

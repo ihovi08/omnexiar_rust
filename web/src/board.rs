@@ -236,8 +236,7 @@ pub fn BoardPage() -> impl IntoView {
         reload.get();
         let asked = id();
         let navigate = navigate.clone();
-        spawn_local(async move {
-            match api::get::<Page>(&format!("/api/boards/{asked}")).await {
+        api::load::<Page>(&format!("/api/boards/{asked}"), move |r| match r {
                 Ok(p) => {
                     // A project opens on its first board; keep the address on that board.
                     if let Some(b) = p.board.as_ref().filter(|b| b.id != asked) {
@@ -254,8 +253,7 @@ pub fn BoardPage() -> impl IntoView {
                 }
                 Err(e) if e.signed_out() => {}
                 Err(e) => page.set(Some(Err(e.error))),
-            }
-        });
+            });
     });
     let refresh = Callback::new(move |_| { reload.try_update(|n| *n += 1); });
     // Live (BoardView's board:changed): other people's changes show at once; after a dropped link, catch up.

@@ -29,14 +29,14 @@ pub(crate) fn loader(url: impl Fn() -> String + Send + Sync + 'static) -> Loaded
         tick.track();
         let me = seq.get_value() + 1;
         seq.set_value(me);
-        spawn_local(async move {
-            let r = api::get::<Value>(&u).await;
+        {
+            api::load::<Value>(&u, move |r| {
             if seq.try_get_value() != Some(me) { return; }
             match r {
                 Ok(v) => { err.try_set(None); data.try_set(Some(v)); }
                 Err(e) => if !e.signed_out() { err.try_set(Some(e.error)); },
             }
-        });
+        }); };
     });
     Loaded { data, err, reload: Callback::new(move |_| tick.update(|t| *t += 1)) }
 }

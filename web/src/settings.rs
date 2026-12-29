@@ -49,7 +49,7 @@ const PHONE_FIELDS: &str = "max-md:[&_.input]:h-12 max-md:[&_.input]:text-[15px]
 #[component]
 pub fn Layout() -> impl IntoView {
     TOASTS.with(|c| c.set(Some(ui::toasts())));
-    let nav = NavData(LocalResource::new(|| api::get::<Value>("/api/settings/nav")));
+    let nav = NavData(api::resource("/api/settings/nav"));
     provide_context(nav);
     view! {
         <div class="mx-auto w-full max-w-[1080px] px-4 md:px-6 xl:px-0 pt-4 md:pt-12 pb-20 max-md:pb-6 flex flex-col lg:flex-row gap-8 items-start">
@@ -327,7 +327,7 @@ fn role_info(role: &str) -> (&'static str, &'static str) {
 
 #[component]
 pub fn Account() -> impl IntoView {
-    let data = LocalResource::new(|| api::get::<Value>("/api/settings/account"));
+    let data = api::resource("/api/settings/account");
     let denied = use_query_map().with_untracked(|m| m.get("denied")).as_deref() == Some("1");
     // ?enforce=2fa, or a role that requires two-factor without it yet: the setup opens by itself, once.
     let enforce_q = use_query_map().with_untracked(|m| m.get("enforce")).as_deref() == Some("2fa");
@@ -924,7 +924,7 @@ struct Pref { key: String, group: String, label: String, in_app: bool, email: bo
 
 #[component]
 pub fn Notifications() -> impl IntoView {
-    let data = LocalResource::new(|| api::get::<Value>("/api/settings/notifications"));
+    let data = api::resource("/api/settings/notifications");
     view! {
         // While loading: a placeholder in the shape of what comes.
         {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}

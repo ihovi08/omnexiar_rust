@@ -55,14 +55,12 @@ pub fn ClientsPage() -> impl IntoView {
         tick.track();
         seq.update_value(|s| *s += 1);
         let mine = seq.get_value();
-        spawn_local(async move {
-            match api::get::<Value>(&format!("/api/clients?{k}")).await {
+        api::load::<Value>(&format!("/api/clients?{k}"), move |r| match r {
                 Ok(v) => if seq.get_value() == mine { error.try_set(None); data.try_set(Some(v)); },
                 Err(e) if e.signed_out() => {}
                 Err(e) if e.error.starts_with("Clients is for") => { let _ = window().location().replace("/team"); }
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     });
     let reload = Callback::new(move |_| tick.update(|t| *t += 1));
     document().set_title("Clients");

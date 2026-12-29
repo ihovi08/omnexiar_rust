@@ -1257,6 +1257,7 @@ fn blocks_to_markdown(title: &str, blocks: &[Value]) -> String {
 
 /// fetch(path, { method: "POST", keepalive: true, ... }): survives the page unloading.
 fn keepalive_post(path: &str, body: &str) {
+    crate::api::forget_kept();
     let set = |o: &js_sys::Object, k: &str, v: &JsValue| { let _ = js_sys::Reflect::set(o, &JsValue::from_str(k), v); };
     let init = js_sys::Object::new();
     set(&init, "method", &JsValue::from_str("POST"));

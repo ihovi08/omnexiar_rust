@@ -3,7 +3,6 @@
 //! this file only lays it out. Refreshes every 30 seconds; working timers tick every second.
 use crate::{api, task::TimerButton, ui, Avatar};
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_navigate, use_query_map};
 use serde_json::Value;
@@ -533,13 +532,11 @@ fn member_view(o: Value, reload: Callback<()>) -> AnyView {
 pub fn Overview() -> impl IntoView {
     let data = RwSignal::new(None::<Value>);
     let error = RwSignal::new(None::<String>);
-    let load = move || spawn_local(async move {
-        match api::get::<Value>("/api/overview").await {
+    let load = move || api::load::<Value>("/api/overview", move |r| match r {
             Ok(o) => { error.try_set(None); data.try_set(Some(o)); }
             Err(e) if e.signed_out() => {}
             Err(e) => { error.try_set(Some(e.error)); }
-        }
-    });
+        });
     load();
     let reload = Callback::new(move |_| load());
     let now = RwSignal::new(js_sys::Date::now());

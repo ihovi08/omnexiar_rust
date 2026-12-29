@@ -163,7 +163,7 @@ fn register_form(d: Value) -> impl IntoView {
 /// LoginForm.tsx: "or" and "Continue with <provider>" under the password form, only when SSO is set up.
 #[component]
 pub fn SsoButton() -> impl IntoView {
-    let sso = LocalResource::new(|| api::get::<Value>("/api/auth/sso"));
+    let sso = api::resource("/api/auth/sso");
     let next = safe_next(query("next"));
     view! {
         {move || sso.get().and_then(|r| r.ok()).filter(|v| v.is_object()).map(|v| view! {
@@ -188,7 +188,7 @@ fn sso_error(code: &str) -> &'static str {
 /// SsoForm.tsx: a top-level navigation to /api/auth/sso/start (not a form POST), so CSP form-action isn't involved.
 #[component]
 pub fn SsoPage() -> impl IntoView {
-    let sso = LocalResource::new(|| api::get::<Value>("/api/auth/sso"));
+    let sso = api::resource("/api/auth/sso");
     let next = safe_next(query("next"));
     let error = query("error").map(|e| sso_error(&e));
     let email = RwSignal::new(String::new());
@@ -326,7 +326,7 @@ pub fn TwoFactorPage() -> impl IntoView {
 #[component]
 pub fn ClientAccountPage() -> impl IntoView {
     settings::remember_toasts();
-    let data = LocalResource::new(|| api::get::<Value>("/api/account"));
+    let data = api::resource("/api/account");
     view! {
         // While loading: a placeholder in the shape of what comes.
         {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}

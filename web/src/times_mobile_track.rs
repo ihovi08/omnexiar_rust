@@ -30,13 +30,11 @@ pub fn TrackPhone(tabs: Tabs, desc: Signal<String>) -> impl IntoView {
             Some(d) => format!("/api/times/track?day={d}"),
             None => "/api/times/track".to_string(),
         };
-        spawn_local(async move {
-            match api::get::<Track>(&url).await {
+        api::load::<Track>(&url, move |r| match r {
                 Ok(t) => { data.try_set(Some(t)); }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     };
     let reload = Callback::new(move |_| load());
     Effect::new(move |_| {

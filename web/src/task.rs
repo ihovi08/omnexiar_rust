@@ -697,6 +697,7 @@ fn upload_files(task_id: &str, pending: RwSignal<Vec<Pending>>, seq: RwSignal<u3
         let name = file.name();
         pending.update(|p| p.push(Pending { key, name: name.clone(), uploading: true, error: None, id: None }));
         let url = format!("/api/boards/comment-files?taskId={}", js_sys::encode_uri_component(task_id));
+        crate::api::forget_kept();
         spawn_local(async move {
             let res = match gloo_net::http::Request::post(&url)
                 .header("X-File-Name", &String::from(js_sys::encode_uri_component(&name)))

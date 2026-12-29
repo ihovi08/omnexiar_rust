@@ -4,7 +4,6 @@
 use super::{arr, b, enc, s};
 use crate::api;
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_navigate, use_query_map};
 use serde_json::Value;
@@ -20,15 +19,15 @@ pub fn ProfitTab() -> impl IntoView {
         let k = key.get();
         let me = seq.get_value() + 1;
         seq.set_value(me);
-        spawn_local(async move {
+        {
             let qs: Vec<String> = ["range", "month", "client", "internal"].iter().zip(k.iter()).filter(|(_, v)| !v.is_empty()).map(|(n, v)| format!("{n}={}", enc(v))).collect();
-            let r = api::get::<Value>(&format!("/api/finance/profit?{}", qs.join("&"))).await;
+            api::load::<Value>(&format!("/api/finance/profit?{}", qs.join("&")), move |r| {
             if seq.try_get_value() != Some(me) { return; }
             match r {
                 Ok(v) => { err.try_set(None); data.try_set(Some(v)); }
                 Err(e) => if !e.signed_out() { err.try_set(Some(e.error)); },
             }
-        });
+        }); };
     });
     view! {
         {move || match (data.get(), err.get()) {

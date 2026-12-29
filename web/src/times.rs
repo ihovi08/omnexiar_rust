@@ -251,13 +251,11 @@ fn subtitle(tab: &str) -> &'static str {
 pub fn TimesPage() -> impl IntoView {
     let q = use_query_map();
     let tabs = RwSignal::new(None::<Result<Tabs, String>>);
-    let load_tabs = move || spawn_local(async move {
-        match api::get::<Tabs>("/api/times/tabs").await {
+    let load_tabs = move || api::load::<Tabs>("/api/times/tabs", move |r| match r {
             Ok(t) => { tabs.try_set(Some(Ok(t))); }
             Err(e) if e.signed_out() => {}
             Err(e) => { tabs.try_set(Some(Err(e.error))); }
-        }
-    });
+        });
     load_tabs();
     // Approvals refreshes the tab row's waiting count after a review.
     provide_context(TabsReload(Callback::new(move |_| load_tabs())));
@@ -425,13 +423,11 @@ fn TrackTab(day: Memo<Option<String>>) -> impl IntoView {
             Some(d) => format!("/api/times/track?day={d}"),
             None => "/api/times/track".to_string(),
         };
-        spawn_local(async move {
-            match api::get::<Track>(&url).await {
+        api::load::<Track>(&url, move |r| match r {
                 Ok(t) => { data.try_set(Some(t)); }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     };
     let reload = Callback::new(move |_| load());
     // A timer stopped or resumed from the header: the Track page follows.
@@ -1268,13 +1264,11 @@ pub fn CalendarTab() -> impl IntoView {
             Some(w) => format!("/api/times/calendar?week={w}"),
             None => "/api/times/calendar".to_string(),
         };
-        spawn_local(async move {
-            match api::get::<Cal>(&url).await {
+        api::load::<Cal>(&url, move |r| match r {
                 Ok(c) => { data.try_set(Some(c)); }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     };
     let reload = Callback::new(move |_| load());
     Effect::new(move |_| {
@@ -1731,8 +1725,7 @@ pub fn TimesheetTab() -> impl IntoView {
     let g = GridUi { extra: RwSignal::new(vec![]), copied: RwSignal::new(vec![]), focus: StoredValue::new(None), draft: StoredValue::new(None) };
     let load = move || {
         let u = url.get_untracked();
-        spawn_local(async move {
-            match api::get::<Sheet>(&u).await {
+        api::load::<Sheet>(&u, move |r| match r {
                 Ok(s) => {
                     // Remember the focused grid cell (and what it holds) so the re-rendered grid can restore it.
                     if let Some(a) = document().active_element() {
@@ -1748,8 +1741,7 @@ pub fn TimesheetTab() -> impl IntoView {
                 }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     };
     Effect::new(move |_| {
         url.with(|_| ());
@@ -2342,8 +2334,7 @@ pub fn ApprovalsTab() -> impl IntoView {
     });
     let load = move || {
         let u = url.get_untracked();
-        spawn_local(async move {
-            match api::get::<Approvals>(&u).await {
+        api::load::<Approvals>(&u, move |r| match r {
                 Ok(a) => {
                     if let Some(s) = sub { s.0.try_set(Some(a.subtitle.clone())); }
                     error.try_set(None);
@@ -2351,8 +2342,7 @@ pub fn ApprovalsTab() -> impl IntoView {
                 }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     };
     Effect::new(move |_| {
         url.with(|_| ());
@@ -2651,13 +2641,11 @@ fn ring(pct: f64, color: &str) -> impl IntoView {
 pub fn TeamTab() -> impl IntoView {
     let data = RwSignal::new(None::<Team>);
     let error = RwSignal::new(None::<String>);
-    let load = move || spawn_local(async move {
-        match api::get::<Team>("/api/times/team").await {
+    let load = move || api::load::<Team>("/api/times/team", move |r| match r {
             Ok(t) => { error.try_set(None); data.try_set(Some(t)); }
             Err(e) if e.signed_out() => {}
             Err(e) => { error.try_set(Some(e.error)); }
-        }
-    });
+        });
     load();
     // "Updates live · timers sync every 30 seconds"; the session clocks tick every second.
     let now = RwSignal::new(js_sys::Date::now());
@@ -2904,13 +2892,11 @@ pub fn PlanningTab() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let load = move || {
         let (team, view) = q.with_untracked(|m| (m.get("team").unwrap_or_default(), m.get("view").unwrap_or_default()));
-        spawn_local(async move {
-            match api::get::<Planning>(&format!("/api/times/planning?team={team}&view={view}")).await {
+        api::load::<Planning>(&format!("/api/times/planning?team={team}&view={view}"), move |r| match r {
                 Ok(p) => { error.try_set(None); data.try_set(Some(p)); }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     };
     Effect::new(move |_| { q.with(|m| (m.get("team"), m.get("view"))); load(); });
     let booking = RwSignal::new(None::<BookOpen>);
@@ -3206,13 +3192,11 @@ pub fn TimeOffTab() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let load = Callback::new(move |_| {
         let month = q.with_untracked(|m| m.get("month").unwrap_or_default());
-        spawn_local(async move {
-            match api::get::<TimeOffView>(&format!("/api/times/timeoff?month={month}")).await {
+        api::load::<TimeOffView>(&format!("/api/times/timeoff?month={month}"), move |r| match r {
                 Ok(v) => { error.try_set(None); data.try_set(Some(v)); }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     });
     Effect::new(move |_| { q.with(|m| m.get("month")); load.run(()); });
     let asking = use_context::<TimeOffAsk>().map(|a| a.0).unwrap_or_else(|| RwSignal::new(false));

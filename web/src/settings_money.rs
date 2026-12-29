@@ -50,7 +50,7 @@ fn blank_field() -> Value { json!({ "id": "", "name": "", "type": "text", "optio
 
 #[component]
 pub fn Invoicing() -> impl IntoView {
-    let data: Data = LocalResource::new(|| api::get::<Value>("/api/settings/invoicing"));
+    let data: Data = api::resource("/api/settings/invoicing");
     view! {
         // While loading: a placeholder in the shape of what comes.
         {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}
@@ -387,7 +387,7 @@ fn ago(iso: &str) -> String {
 
 #[component]
 pub fn TradingNames() -> impl IntoView {
-    let data: Data = LocalResource::new(|| api::get::<Value>("/api/settings/trading-names"));
+    let data: Data = api::resource("/api/settings/trading-names");
     let selected = RwSignal::new(None::<String>);
     let first = StoredValue::new(true);
     view! {
@@ -779,7 +779,7 @@ const PREFS: [(&str, &str, &str); 5] = [
 
 #[component]
 pub fn Wise() -> impl IntoView {
-    let data: Data = LocalResource::new(|| api::get::<Value>("/api/settings/wise"));
+    let data: Data = api::resource("/api/settings/wise");
     view! {
         // While loading: a placeholder in the shape of what comes.
         {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}

@@ -45,11 +45,11 @@ pub fn InvoiceEditorPage() -> impl IntoView {
         tick.track();
         let me = seq.get_value() + 1;
         seq.set_value(me);
-        spawn_local(async move {
-            let r = api::get::<Value>(&format!("/api/finance/invoices/{}", js_sys::encode_uri_component(&id).as_string().unwrap_or_default())).await;
+        {
+            api::load::<Value>(&format!("/api/finance/invoices/{}", js_sys::encode_uri_component(&id).as_string().unwrap_or_default()), move |r| {
             if seq.try_get_value() != Some(me) { return; }
             match r { Ok(v) => { data.try_set(Some(Ok(v))); } Err(e) => if !e.signed_out() { data.try_set(Some(Err(e.error))); } }
-        });
+        }); };
     });
     let reload = Callback::new(move |_| tick.update(|t| *t += 1));
     let open_send = q.with_untracked(|m| m.get("send").as_deref() == Some("1"));

@@ -19,13 +19,11 @@ pub fn CalendarPhone(tabs: Tabs, desc: Signal<String>) -> impl IntoView {
             Some(w) => format!("/api/times/calendar?week={w}"),
             None => "/api/times/calendar".to_string(),
         };
-        spawn_local(async move {
-            match api::get::<Cal>(&url).await {
+        api::load::<Cal>(&url, move |r| match r {
                 Ok(c) => { data.try_set(Some(c)); }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     };
     let reload = Callback::new(move |_| load());
     Effect::new(move |_| {

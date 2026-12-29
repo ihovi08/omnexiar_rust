@@ -42,8 +42,7 @@ pub fn SheetPhone(tabs: Tabs, desc: Signal<String>) -> impl IntoView {
     });
     let load = move || {
         let u = url.get_untracked();
-        spawn_local(async move {
-            match api::get::<Value>(&u).await {
+        api::load::<Value>(&u, move |r| match r {
                 Ok(v) => match serde_json::from_value::<Sheet>(v.clone()) {
                     Ok(s) => {
                         let x = Extra { today: v["today"].as_str().unwrap_or_default().into(), period_end: v["period"]["end"].as_str().unwrap_or_default().into() };
@@ -54,8 +53,7 @@ pub fn SheetPhone(tabs: Tabs, desc: Signal<String>) -> impl IntoView {
                 },
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     };
     Effect::new(move |_| {
         url.with(|_| ());

@@ -43,12 +43,12 @@ pub fn Projects() -> impl IntoView {
     let sort = RwSignal::new(Sort::Updated);
     let sort_open = RwSignal::new(false);
     let creating = RwSignal::new(false);
-    spawn_local(async move {
-        let r = api::get::<Vec<ProjectCard>>("/api/projects").await;
+    {
+        api::load::<Vec<ProjectCard>>("/api/projects", move |r| {
         if !matches!(&r, Err(e) if e.signed_out()) {
             list.set(Some(r.map_err(|e| e.error)));
         }
-    });
+    }); };
     let sorted = move || {
         list.get().map(|r| r.map(|mut v| {
             match sort.get() {

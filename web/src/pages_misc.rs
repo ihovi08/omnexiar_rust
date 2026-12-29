@@ -4,7 +4,6 @@
 use crate::api;
 use crate::ui::{lucide, toasts, Svg};
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
 use serde_json::Value;
@@ -14,12 +13,10 @@ fn s(v: &Value, k: &str) -> String { v[k].as_str().unwrap_or("").to_string() }
 
 fn load(url: String) -> RwSignal<Option<Result<Value, api::ApiErr>>> {
     let data = RwSignal::new(None);
-    spawn_local(async move {
-        match api::get::<Value>(&url).await {
+    api::load::<Value>(&url, move |r| match r {
             Err(e) if e.signed_out() => {}
             r => { data.try_set(Some(r)); }
-        }
-    });
+        });
     data
 }
 

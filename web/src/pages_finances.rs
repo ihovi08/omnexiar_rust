@@ -39,16 +39,14 @@ pub fn FinancesPage() -> impl IntoView {
     Effect::new(move |_| {
         tick.track();
         let asked = id();
-        spawn_local(async move {
-            match api::get::<Value>(&format!("/api/boards/{asked}/finances")).await {
+        api::load::<Value>(&format!("/api/boards/{asked}/finances"), move |r| match r {
                 Err(e) if e.signed_out() => {}
                 Ok(v) if v["redirect"].is_string() => {
                     let to = s(&v, "redirect");
                     navigate.with_value(|n| n(&to, NavigateOptions { replace: true, ..Default::default() }));
                 }
                 r => { data.try_set(Some(r)); }
-            }
-        });
+            });
     });
     let reload = Callback::new(move |_| tick.update(|t| *t += 1));
     move || match data.get() {

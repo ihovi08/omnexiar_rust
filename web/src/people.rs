@@ -94,15 +94,13 @@ impl Invite {
 pub fn People() -> impl IntoView {
     let data = RwSignal::new(None::<Value>);
     let error = RwSignal::new(None::<String>);
-    let load = move || spawn_local(async move {
-        match api::get::<Value>("/api/people").await {
+    let load = move || api::load::<Value>("/api/people", move |r| match r {
             Ok(v) => { error.try_set(None); data.try_set(Some(v)); }
             Err(e) if e.signed_out() => {}
             // Members don't have People (no tab, no page).
             Err(e) if e.error == NO_ACCESS => { let _ = window().location().replace("/dashboard"); }
             Err(e) => { error.try_set(Some(e.error)); }
-        }
-    });
+        });
     load();
     let reload = Callback::new(move |_| load());
     let open = RwSignal::new(None::<String>);

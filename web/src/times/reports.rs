@@ -153,8 +153,7 @@ pub fn ReportsTab() -> impl IntoView {
     if let Some(s) = sub { s.0.set(None); }
     let load = move || {
         let qs = q.with_untracked(|m| QUERY_KEYS.iter().filter_map(|k| m.get(k).map(|v| format!("{k}={v}"))).collect::<Vec<_>>().join("&"));
-        spawn_local(async move {
-            match api::get::<Reports>(&format!("/api/times/reports?{qs}")).await {
+        api::load::<Reports>(&format!("/api/times/reports?{qs}"), move |r| match r {
                 Ok(r) => {
                     if let Some(s) = sub { s.0.try_set(Some(r.subtitle.clone())); }
                     error.try_set(None);
@@ -162,8 +161,7 @@ pub fn ReportsTab() -> impl IntoView {
                 }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     };
     Effect::new(move |_| { q.with(|m| QUERY_KEYS.map(|k| m.get(k))); load(); });
     let nav = use_navigate();

@@ -95,14 +95,14 @@ fn loader(c: Ctx, path: impl Fn() -> Option<String> + Send + Sync + 'static) -> 
         if last.get_value() != p { data.set(None); err.set(None); last.set_value(p.clone()); }
         let n = seq.get_value() + 1;
         seq.set_value(n);
-        spawn_local(async move {
-            let r = api::get::<Value>(&p).await;
+        {
+            api::load::<Value>(&p, move |r| {
             if seq.try_get_value() != Some(n) { return; }
             match r {
                 Ok(v) => { err.try_set(None); data.try_set(Some(v)); }
                 Err(e) => if !e.signed_out() { err.try_set(Some(e.error)); },
             }
-        });
+        }); };
     });
     (data, err)
 }
@@ -233,9 +233,7 @@ pub fn Layout() -> impl IntoView {
         c.tick.get();
         let n = seq.get_value() + 1;
         seq.set_value(n);
-        spawn_local(async move {
-            if let Ok(v) = api::get::<Value>("/api/notes/sidebar").await { if seq.try_get_value() == Some(n) { c.side.try_set(Some(v)); } }
-        });
+        api::load::<Value>("/api/notes/sidebar", move |r| if let Ok(v) = r { if seq.try_get_value() == Some(n) { c.side.try_set(Some(v)); } });
     });
     let keys = window_event_listener(leptos::ev::keydown, move |e| {
         if (e.meta_key() || e.ctrl_key()) && e.key().to_lowercase() == "p" { e.prevent_default(); c.search.set(true); }

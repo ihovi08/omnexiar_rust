@@ -48,18 +48,16 @@ pub fn ApprovalsPhone(tabs: Tabs) -> impl IntoView {
     let load = move || {
         let mut u = url.get_untracked();
         if let Some(r) = review.get_untracked() { u = format!("{u}{}review={r}", if u.contains('?') { "&" } else { "?" }); }
-        spawn_local(async move {
-            match api::get::<Approvals>(&u).await {
+        api::load::<Approvals>(&u, move |r| match r {
                 Ok(a) => {
                     let p = a.period.start.clone();
                     error.try_set(None);
                     data.try_set(Some(a));
-                    if let Ok(x) = api::get::<Extra>(&format!("/api/times/mobile/approvals?period={p}")).await { extra.try_set(x); }
+                    { let p = p.clone(); spawn_local(async move { if let Ok(x) = api::get::<Extra>(&format!("/api/times/mobile/approvals?period={p}")).await { extra.try_set(x); } }); }
                 }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            });
     };
     Effect::new(move |_| {
         url.with(|_| ());

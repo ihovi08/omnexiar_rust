@@ -462,9 +462,7 @@ pub(crate) fn InvoicesCheckList(reload: Callback<()>) -> impl IntoView {
     let tick = RwSignal::new(0u32);
     Effect::new(move |_| {
         tick.track();
-        spawn_local(async move {
-            if let Ok(v) = api::get::<Value>("/api/wise/to-check").await { rows.try_set(arr(&v, "rows")); }
-        });
+        api::load::<Value>("/api/wise/to-check", move |r| if let Ok(v) = r { rows.try_set(arr(&v, "rows")); });
     });
     let done = Callback::new(move |_| { tick.update(|t| *t += 1); reload.run(()); });
     move || check_list(rows.get(), false, done)

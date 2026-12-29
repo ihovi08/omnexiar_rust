@@ -99,19 +99,19 @@ pub fn FinancePage() -> impl IntoView {
         tick.track();
         let me = seq.get_value() + 1;
         seq.set_value(me);
-        spawn_local(async move {
+        {
             let mut qs = vec![];
             if !tab.is_empty() { qs.push(format!("tab={}", enc(&tab))); }
             if !status.is_empty() { qs.push(format!("status={}", enc(&status))); }
             if !inv.is_empty() { qs.push(format!("inv={}", enc(&inv))); }
             let url = if qs.is_empty() { "/api/finance".to_string() } else { format!("/api/finance?{}", qs.join("&")) };
-            let r = api::get::<Value>(&url).await;
+            api::load::<Value>(&url, move |r| {
             if seq.try_get_value() != Some(me) { return; }
             match r {
                 Ok(v) => { err.try_set(None); data.try_set(Some(v)); }
                 Err(e) => if !e.signed_out() { err.try_set(Some(e.error)); },
             }
-        });
+        }); };
     });
     let reload = Callback::new(move |_| tick.update(|t| *t += 1));
     let new_open = RwSignal::new(false);

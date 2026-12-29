@@ -5,7 +5,6 @@ use crate::clients::{b, s};
 use crate::ui::{lucide, Svg};
 use crate::{api, Avatar};
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 use leptos_router::components::A;
 use leptos_router::hooks::use_query_map;
 use serde_json::Value;
@@ -38,14 +37,13 @@ pub fn PortfolioPage() -> impl IntoView {
     let data = RwSignal::new(None::<Result<Value, String>>);
     Effect::new(move |_| {
         let f = f.get();
-        spawn_local(async move {
+        {
             let url = if f == "all" { "/api/portfolio".to_string() } else { format!("/api/portfolio?f={f}") };
-            match api::get::<Value>(&url).await {
+            api::load::<Value>(&url, move |r| match r {
                 Ok(v) => { data.try_set(Some(Ok(v))); }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { data.try_set(Some(Err(e.error))); }
-            }
-        });
+            }); };
     });
     document().set_title("Portfolio");
     let href = |k: &str| if k == "all" { "/boards/portfolio".to_string() } else { format!("/boards/portfolio?f={k}") };

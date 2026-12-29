@@ -165,7 +165,7 @@ pub(crate) fn save_now(value: RwSignal<Value>, busy: RwSignal<bool>, path: Strin
 /// Settings → Invoicing & VAT → Contract branding (BrandingDefaults.tsx): the workspace default, saved straight away.
 #[component]
 pub fn BrandingDefaults() -> impl IntoView {
-    let data = LocalResource::new(|| api::get::<Value>("/api/settings/contract-branding"));
+    let data = api::resource("/api/settings/contract-branding");
     view! {
         // While loading: a placeholder in the shape of what comes.
         {move || data.get().is_none().then(|| view! { <div class="card p-6 flex flex-col gap-6"><crate::ui::SkelText lines=3 /><crate::ui::SkelText lines=4 /></div> })}

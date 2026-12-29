@@ -151,13 +151,11 @@ pub(super) fn ProjectSettings(board_id: String, refresh: Callback<()>, close: Ca
 
     let load = Callback::new(move |_| {
         let id = bid.get_value();
-        spawn_local(async move {
-            match api::get::<Data>(&format!("/api/boards/{id}/settings")).await {
+        api::load::<Data>(&format!("/api/boards/{id}/settings"), move |r| match r {
                 Ok(d) => { data.try_set(Some(d)); failed.try_set(false); }
                 Err(e) if e.signed_out() => {}
                 Err(_) => { failed.try_set(true); }
-            }
-        });
+            });
     });
     load.run(());
     let root_id = move || data.with(|d| d.as_ref().map(|d| d.root.id.clone())).unwrap_or_else(|| bid.get_value());
@@ -549,13 +547,11 @@ fn MembersModal(board_id: String, refresh: Callback<()>, back: Callback<()>, ask
     let bid = StoredValue::new(board_id);
     let reload = Callback::new(move |_| {
         let id = bid.get_value();
-        spawn_local(async move {
-            match api::get::<MembersData>(&format!("/api/boards/{id}/members")).await {
+        api::load::<MembersData>(&format!("/api/boards/{id}/members"), move |r| match r {
                 Ok(d) => { data.try_set(Some(d)); }
                 Err(e) if e.signed_out() => {}
                 Err(e) => { t.error(err_text(e, "Something went wrong")); back.run(()); }
-            }
-        });
+            });
     });
     reload.run(());
     // Run, then reload this list too.

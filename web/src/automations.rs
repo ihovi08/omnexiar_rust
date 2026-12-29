@@ -264,13 +264,12 @@ pub fn AutomationsPage() -> impl IntoView {
         Callback::new(move |keep: Option<Sel>| {
             let asked = id();
             let navigate = navigate.clone();
-            spawn_local(async move {
-                match api::get::<Data>(&format!("/api/boards/{asked}/automations")).await {
+            api::load::<Data>(&format!("/api/boards/{asked}/automations"), move |r| match r {
                     Ok(d) => {
                         if d.board.id != asked {
                             navigate(&format!("/boards/{}/automations", d.board.id), NavigateOptions { replace: true, ..Default::default() });
                         }
-                        let want = keep.or_else(|| selected.get_untracked());
+                        let want = keep.clone().or_else(|| selected.get_untracked());
                         let row = match &want {
                             Some(Sel::Rule(r)) => d.rules.iter().find(|x| &x.id == r).or(d.rules.first()),
                             Some(Sel::New) => None,
@@ -284,8 +283,7 @@ pub fn AutomationsPage() -> impl IntoView {
                     }
                     Err(e) if e.signed_out() => {}
                     Err(e) => { data.try_set(Some(Err(err_text(e)))); }
-                }
-            });
+                });
         })
     };
     Effect::new(move |_| { id(); selected.set(None); load.run(None); });

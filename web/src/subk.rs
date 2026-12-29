@@ -25,16 +25,15 @@ pub fn SubkPage() -> impl IntoView {
     Effect::new(move |_| {
         let id = id.get();
         tick.track();
-        spawn_local(async move {
+        {
             let url = if id.is_empty() { "/api/subcontractors".to_string() } else { format!("/api/subcontractors?id={}", js_sys::encode_uri_component(&id)) };
-            match api::get::<Value>(&url).await {
+            api::load::<Value>(&url, move |r| match r {
                 Ok(v) => { error.try_set(None); data.try_set(Some(v)); }
                 Err(e) if e.signed_out() => {}
                 Err(e) if e.status == 403 => { let _ = window().location().replace("/dashboard"); }
                 Err(e) if e.status == 404 => { error.try_set(Some("This page could not be found.".into())); }
                 Err(e) => { error.try_set(Some(e.error)); }
-            }
-        });
+            }); };
     });
     let reload = Callback::new(move |_| tick.update(|t| *t += 1));
     document().set_title("Contractors");
