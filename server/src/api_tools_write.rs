@@ -175,6 +175,7 @@ fn parse(name: &str, raw: &Value) -> VR<Value> {
             for (k, _) in NOTIFY { put(&mut out, k, opt_bool(o, k, "")?.map(Value::from)); }
             if out.is_empty() { return Err(("".into(), "Change at least one setting".into())); }
         }
+        "create_tasks" | "update_task" => return super::tasks::parse(name, o),
         _ => return Err(("".into(), "Unknown tool".into())),
     }
     Ok(Value::Object(out))
@@ -429,6 +430,7 @@ pub async fn prepare_write(state: &Shared, t: &Tool, raw: &Value, c: &Ctx) -> TR
             }
         }
         "update_workspace_setting" => prepare_setting(state, &i, c).await?,
+        "create_tasks" | "update_task" => super::tasks::prepare(state, t.name, &i, c).await?,
         "update_my_notification_settings" => {
             let cur = current_notify(db, &c.me.id).await?;
             let lines: Vec<(String, String)> = NOTIFY.iter().filter(|(k, _)| i.get(*k).is_some_and(|v| Some(v) != cur.get(*k)))
@@ -582,6 +584,7 @@ pub async fn execute_write(state: &Shared, t: &Tool, input: &Value, c: &Ctx) -> 
             val(crate::settings_account::save_notifications(st(), me(), de(json!({ "prefs": {}, "settings": merged }))?).await)?;
             Ok(("Notification settings saved.".into(), Some("/settings/notifications".into())))
         }
+        "create_tasks" | "update_task" => super::tasks::execute(state, t.name, &i, c).await,
         _ => Err(terr("Unknown or not permitted tool.")),
     }
 }

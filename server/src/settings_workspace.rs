@@ -362,7 +362,7 @@ pub async fn set_model(State(state): State<Shared>, me: Me, Json(b): Json<ModelI
 
 // ───────────── API & MCP ─────────────
 
-pub(crate) const MCP_SCOPES: [&str; 7] = ["read", "read:contracts", "read:finance", "write:automations", "write:templates", "write:onboarding", "write:settings"];
+pub(crate) const MCP_SCOPES: [&str; 8] = ["read", "read:contracts", "read:finance", "write:tasks", "write:automations", "write:templates", "write:onboarding", "write:settings"];
 
 pub async fn mcp_page(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
     owner(&me)?;

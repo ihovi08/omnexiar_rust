@@ -199,6 +199,7 @@ pub struct TaskCard {
     created_at: NaiveDateTime,
     checklist_total: i64,
     checklist_done: i64,
+    has_description: bool,
 }
 
 const TASK_SELECT: &str = r#"select t.id, t."columnId" as column_id, t.title, t.priority, t.position, u.name as assignee, t."assigneeId" as assignee_id, t."dueDate" as due_date,
@@ -206,6 +207,7 @@ const TASK_SELECT: &str = r#"select t.id, t."columnId" as column_id, t.title, t.
     (select count(*) from "Comment" c where c."taskId" = t.id) as comments,
     (select count(*) from "ChecklistItem" k where k."taskId" = t.id) as checklist_total,
     (select count(*) from "ChecklistItem" k where k."taskId" = t.id and k.done) as checklist_done,
+    coalesce(trim(t.description), '') <> '' as has_description,
     coalesce((select sum(e."durationSec") from "TimeEntry" e where e."taskId" = t.id), 0)::bigint as logged_sec
     from "Task" t left join "User" u on u.id = t."assigneeId""#;
 

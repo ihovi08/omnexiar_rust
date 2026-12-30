@@ -11,6 +11,8 @@ use serde_json::{json, Map, Value};
 
 #[path = "api_tools_write.rs"]
 mod write;
+#[path = "api_tools_tasks.rs"]
+mod tasks;
 pub use write::{execute_write, prepare_write};
 
 // ───────────── Context and errors ─────────────
@@ -50,7 +52,7 @@ pub struct Tool {
     pub name: &'static str,
     pub title: &'static str,
     pub description: &'static str,
-    /// None for read tools; the write area ("automations", "templates", "onboarding", "settings") otherwise.
+    /// None for read tools; the write area ("tasks", "automations", "templates", "onboarding", "settings") otherwise.
     pub area: Option<&'static str>,
     /// MCP: a token sees a read tool when it holds any of these scopes.
     pub granted_by: &'static [&'static str],
@@ -64,21 +66,23 @@ const fn write(name: &'static str, title: &'static str, area: &'static str, desc
     Tool { name, title, description, area: Some(area), granted_by: &[] }
 }
 
-pub const TOOLS: [Tool; 24] = [
+pub const TOOLS: [Tool; 26] = [
     read("list_my_tasks", "My tasks", &["read"], "Tasks assigned to the person asking. filter: open (not in a board's last column), overdue, due_this_week, or done_recently (moved to done in the last 14 days)."),
-    read("search_tasks", "Search tasks", &["read"], "Search task titles on the boards this person can open. Returns status, assignee and due date."),
+    read("search_tasks", "Search tasks", &["read"], "Search task titles (any case) on the boards this person can open. Returns each task's id (for update_task), status, assignee and due date."),
     read("get_hours", "Hours tracked", &["read"], "Hours tracked between two dates (inclusive), total and billable, split by board. Without person: the asker's own hours. Managers can ask about their reports, owners about anyone; others only themselves."),
     read("get_timesheets", "Timesheets", &["read"], "The asker's own 2-week pay periods (current and previous: status and hours), and — for people who approve timesheets — the timesheets waiting for them."),
     read("list_time_off", "Time off", &["read"], "Upcoming and recent time off (last 30 days onwards) for the asker and, for managers/owners, the people they look after. Includes pending requests."),
     read("list_contracts", "Contracts", &["read:contracts"], "Contracts the asker can see (managers and owners: all; others: ones they created or must sign), with signing progress. Optional status and title search."),
     read("list_invoices", "Invoices", &["read:finance"], "Client invoices with status (draft, sent, overdue, paid), totals and due dates. Optional client name filter."),
-    read("list_boards", "Boards", &["read"], "Boards this person can open, with their ids and column ids (needed to create automations). can_manage is true when they may add automations. Optional name filter."),
+    read("list_boards", "Boards", &["read"], "Boards this person can open, with their ids and column ids (in board order; the last column is Done). holds_tasks is true for boards that take tasks (projects hold boards, not tasks). can_manage is true when they may add automations. Optional name filter (any case)."),
     read("list_people", "People", &["read"], "Active team members with their ids, names and job titles (for assigning or notifying someone in an automation)."),
     read("list_channels", "Chat channels", &["read"], "Chat channels this person can post in, with their ids (for an automation that posts a message)."),
     read("list_automations", "Board automations", &["read"], "The automations on one board: id, name, whether it is on, what triggers it, what it does and how often it ran."),
     read("get_workspace_settings", "Workspace settings", &["read"], "Workspace settings for owners: which modules are on, timesheet approval rules, time tracking rules, company name and time zone. Pay multiples are not included."),
     read("list_contract_templates", "Contract templates", &["read:contracts", "write:onboarding", "write:templates"], "Published contract templates with their ids, type and the variables someone must fill in (automatic ones such as the signer's name are left out)."),
     read("list_clients", "Clients", &["read:finance", "write:onboarding"], "Clients with their ids, currency, payment terms and the people recorded for each (name and email). No rates or invoice totals. Optional name filter."),
+    write("create_tasks", "Create tasks", "tasks", "Propose one or more tasks (up to 20, for example a whole workflow) on one board, filling in any card fields the person asked for: column, description, priority (new tasks are Low unless asked), assignee, start and due dates, estimate, labels, checklist items and a Blocked reason. Get the board and column ids from list_boards (a board with holds_tasks true) and person ids from list_people first. The person confirms before anything is created."),
+    write("update_task", "Change a task", "tasks", "Propose changes to one existing task: rename, move to another column, description, priority, assignee, start and due dates, estimate, labels (replaces them), add checklist items, or set or clear Blocked. null clears a field. Get the task id from search_tasks or list_my_tasks. The person confirms first."),
     write("create_automation", "Add an automation", "automations", "Propose a new automation rule for a board (when something happens to a task, do something). Get column ids from list_boards for this board, people from list_people and channels from list_channels first. The person confirms before anything is saved."),
     write("set_automation_enabled", "Turn an automation on or off", "automations", "Propose switching an existing board automation on or off (get the automation id from list_automations). The person confirms first."),
     write("create_board_template", "Create a board template", "templates", "Propose a reusable board template: an ordinary board (named with the suffix “ — template”) with the given columns, ready to duplicate for new projects. 2 to 8 columns. The person confirms first."),
@@ -96,7 +100,7 @@ pub fn find(name: &str) -> Option<&'static Tool> { TOOLS.iter().find(|t| t.name 
 /// tool.allowed(ctx): tools this person may not use are never offered.
 pub fn allowed(t: &Tool, c: &Ctx) -> bool {
     match t.name {
-        "list_my_tasks" | "search_tasks" | "list_boards" | "list_automations" | "create_automation" | "set_automation_enabled" | "create_board_template" => c.on("boards"),
+        "list_my_tasks" | "search_tasks" | "list_boards" | "create_tasks" | "update_task" | "list_automations" | "create_automation" | "set_automation_enabled" | "create_board_template" => c.on("boards"),
         "get_hours" | "get_timesheets" | "list_time_off" => c.on("time"),
         "list_contracts" => c.on("contracts"),
         "list_invoices" => c.on("invoicing") && c.see_pay(),
@@ -128,6 +132,7 @@ pub fn input_schema(name: &str) -> Value {
     match name {
         "list_my_tasks" => obj(json!({ "filter": { "type": "string", "enum": ["open", "overdue", "due_this_week", "done_recently"] } }), &["filter"]),
         "search_tasks" => obj(json!({ "query": s("Words from the task title") }), &["query"]),
+        "create_tasks" | "update_task" => tasks::schema(name),
         "get_hours" => obj(json!({ "from": s("YYYY-MM-DD"), "to": s("YYYY-MM-DD (inclusive)"), "person": s("Name of a teammate, or 'team' for everyone the asker can see") }), &["from", "to"]),
         "get_timesheets" | "list_time_off" | "list_people" | "list_channels" | "get_workspace_settings" | "list_contract_templates" => none,
         "list_contracts" => json!({ "type": "object", "properties": { "status": { "type": "string", "enum": ["draft", "sent", "completed", "declined", "voided", "waiting_for_me", "all"] }, "query": { "type": "string" } }, "additionalProperties": false }),
@@ -410,7 +415,7 @@ pub async fn run_read(state: &Shared, t: &Tool, input: &Value, c: &Ctx) -> TR<Va
             type Row = (String, String, String, Option<NaiveDateTime>, String, String, String, i64, i64);
             let rows: Vec<Row> = sqlx::query_as(&sql).bind(&uid).bind(privileged).bind(&filter).bind(c.now - Duration::days(14)).bind(today).bind(today + Duration::days(7)).fetch_all(db).await?;
             Ok(Value::Array(rows.into_iter().map(|r| json!({
-                "title": r.1, "board": r.5, "status": r.6, "priority": r.2.to_lowercase(), "due": day(r.3),
+                "id": r.0, "title": r.1, "board": r.5, "status": r.6, "priority": r.2.to_lowercase(), "due": day(r.3),
                 "checklist": if r.7 > 0 { json!(format!("{}/{}", r.8, r.7)) } else { Value::Null }, "link": format!("/boards/{}?task={}", r.4, r.0),
             })).collect()))
         }
@@ -418,11 +423,11 @@ pub async fn run_read(state: &Shared, t: &Tool, input: &Value, c: &Ctx) -> TR<Va
             let q = req_str(o, "query", "", true, 2, 80).map_err(read_input)?;
             let sql = format!(r#"select t.id, t.title, t."dueDate", t."boardId", b.name, col.name, u.name
                 from "Task" t join "Board" b on b.id = t."boardId" join "Column" col on col.id = t."columnId" left join "User" u on u.id = t."assigneeId"
-                where t."archivedAt" is null and b."archivedAt" is null and {vis} and strpos(t.title, $3) > 0
+                where t."archivedAt" is null and b."archivedAt" is null and {vis} and strpos(lower(t.title), lower($3)) > 0
                 order by t."updatedAt" desc limit 20"#);
             type Row = (String, String, Option<NaiveDateTime>, String, String, String, Option<String>);
             let rows: Vec<Row> = sqlx::query_as(&sql).bind(&uid).bind(privileged).bind(&q).fetch_all(db).await?;
-            Ok(Value::Array(rows.into_iter().map(|r| json!({ "title": r.1, "board": r.4, "status": r.5, "assignee": r.6, "due": day(r.2), "link": format!("/boards/{}?task={}", r.3, r.0) })).collect()))
+            Ok(Value::Array(rows.into_iter().map(|r| json!({ "id": r.0, "title": r.1, "board": r.4, "status": r.5, "assignee": r.6, "due": day(r.2), "link": format!("/boards/{}?task={}", r.3, r.0) })).collect()))
         }
         "get_hours" => {
             let ymd = |k: &str| -> TR<(String, chrono::NaiveDate)> {
@@ -550,12 +555,12 @@ pub async fn run_read(state: &Shared, t: &Tool, input: &Value, c: &Ctx) -> TR<Va
             strict(o, &["query"], "").map_err(read_input)?;
             let query = opt_str(o, "query", "", true, 0, 80).map_err(read_input)?.filter(|q| !q.is_empty());
             let sql = format!(r#"select b.id, b.name, b."createdById", p.name from "Board" b left join "Board" p on p.id = b."parentBoardId"
-                where b."archivedAt" is null and {vis} and ($3::text is null or strpos(b.name, $3) > 0) order by b.name asc limit {LIST_ROWS}"#);
+                where b."archivedAt" is null and {vis} and ($3::text is null or strpos(lower(coalesce(p.name || ' ', '') || b.name), lower($3)) > 0) order by b.name asc limit {LIST_ROWS}"#);
             let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(&sql).bind(&uid).bind(privileged).bind(&query).fetch_all(db).await?;
             let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
             let cols: Vec<(String, String, String)> = sqlx::query_as(r#"select "boardId", id, name from "Column" where "boardId" = any($1) order by position asc"#).bind(&ids).fetch_all(db).await?;
             Ok(Value::Array(rows.into_iter().map(|b| json!({
-                "id": b.0, "name": b.1, "parent": b.3, "can_manage": b.2 == uid || privileged,
+                "id": b.0, "name": b.1, "parent": b.3.clone(), "holds_tasks": b.3.is_some(), "can_manage": b.2 == uid || privileged,
                 "columns": cols.iter().filter(|x| x.0 == b.0).map(|x| json!({ "id": x.1, "name": x.2 })).collect::<Vec<_>>(), "link": format!("/boards/{}", b.0),
             })).collect()))
         }

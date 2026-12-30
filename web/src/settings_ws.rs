@@ -599,10 +599,11 @@ fn remove_dialog(f: Value, env: bool, close: Callback<()>, data: Data) -> impl I
 
 // ───────────── API & MCP ─────────────
 
-const SCOPES: [(&str, &str, &str, bool, bool); 7] = [
+const SCOPES: [(&str, &str, &str, bool, bool); 8] = [
     ("read", "Read work data", "Boards, tasks, hours, timesheets, time off, people's names, automations and workspace settings. Always included.", false, true),
     ("read:contracts", "Read contracts", "Contract titles, status and signing progress; contract templates.", false, false),
     ("read:finance", "Read finance", "Invoices (number, client, status, total) and the client list. Never pay rates.", false, false),
+    ("write:tasks", "Create and change tasks", "Create tasks with all their card fields and change existing ones.", true, false),
     ("write:automations", "Change automations", "Create board automations and switch them on or off.", true, false),
     ("write:templates", "Create templates", "Create board templates, draft contract templates and notes.", true, false),
     ("write:onboarding", "Onboard clients", "Create clients, add their people, draft or send contracts from templates, send portal invitations. This sends email.", true, false),

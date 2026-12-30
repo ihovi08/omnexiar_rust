@@ -269,6 +269,7 @@ where
     let start_date = task.start_date.as_deref().map(|d| ui::d_mmm(&ui::utc(d)));
     let check = (task.checklist_total > 0).then_some((task.checklist_done, task.checklist_total));
     let comments = task.comments;
+    let described = task.has_description;
     let photo = task.assignee_photo.clone();
 
     // Menus: one open at a time per card.
@@ -317,6 +318,7 @@ where
         match &task.assignee { Some(a) => s.push(format!("Assigned to {a}")), None => s.push("Unassigned".into()) }
         if let Some((d, n)) = check { s.push(format!("{d} of {n} checklist items done")); }
         if !labels.is_empty() { s.push(format!("Labels: {}", labels.join(", "))); }
+        if described { s.push("has a description".into()); }
         if comments > 0 { s.push(format!("{comments} comments")); }
         s.join(". ")
     };
@@ -378,11 +380,14 @@ where
                     })}
                 </div>
             })}
-            // 4. Meta: checklist, date (due when it isn't urgent, else the start date), comments.
+            // 4. Meta: description, checklist, date (due when it isn't urgent, else the start date), comments.
             {
                 let date = due.clone().filter(|d| d.0 == Due::Neutral || d.0 == Due::Done).map(|(st, l)| (st, l, true)).or(start_date.clone().map(|l| (Due::Neutral, l, false)));
-                (check.is_some() || date.is_some() || comments > 0).then(|| view! {
+                (described || check.is_some() || date.is_some() || comments > 0).then(|| view! {
                     <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] leading-[1.5] text-muted">
+                        {described.then(|| view! {
+                            <span class="inline-flex items-center" title="This task has a description"><Svg html=DESCRIPTION_ICON.to_string() /></span>
+                        })}
                         {check.map(|(d, n)| view! {
                             <span class="inline-flex items-center gap-1" title=format!("{d} of {n} checklist items done")>
                                 <Svg html=ui::fill(fill::SQUARE_CHECK, if d == n { "size-3.5 text-delivered" } else { "size-3.5 text-subtle" }) />{format!("{d}/{n}")}
@@ -570,3 +575,6 @@ where
         </li>
     }
 }
+
+/// Filled "text" sheet shown in the meta row when the task has a description.
+const DESCRIPTION_ICON: &str = r#"<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false" class="size-3.5 text-subtle"><path fill-rule="evenodd" d="M4 1.5h8A1.5 1.5 0 0 1 13.5 3v10a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 13V3A1.5 1.5 0 0 1 4 1.5ZM5 4.75h6V6H5V4.75Zm0 2.75h6v1.25H5V7.5Zm0 2.75h4v1.25H5v-1.25Z"/></svg>"#;

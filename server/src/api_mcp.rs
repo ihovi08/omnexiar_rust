@@ -20,7 +20,7 @@ const MAX_RESULT: usize = 60_000;
 const CONFIRM_NOTE: &str = " Changes the workspace immediately: confirm with the person before calling.";
 const LATEST: &str = "2025-11-25";
 const SUPPORTED: [&str; 5] = [LATEST, "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
-const SCOPES: [&str; 7] = ["read", "read:contracts", "read:finance", "write:automations", "write:templates", "write:onboarding", "write:settings"];
+const SCOPES: [&str; 8] = ["read", "read:contracts", "read:finance", "write:tasks", "write:automations", "write:templates", "write:onboarding", "write:settings"];
 
 fn rpc_error(status: StatusCode, code: i64, message: &str, extra: &[(header::HeaderName, &str)]) -> Response {
     let mut r = (status, Json(json!({ "jsonrpc": "2.0", "error": { "code": code, "message": message }, "id": null }))).into_response();

@@ -183,6 +183,8 @@ struct Task {
     checklist_total: i64,
     #[serde(default)]
     checklist_done: i64,
+    #[serde(default)]
+    has_description: bool,
 }
 #[derive(Clone, Deserialize)]
 struct Milestone {
