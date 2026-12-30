@@ -270,9 +270,7 @@ pub fn Bell() -> impl IntoView {
                     </div>
                     <ul class="max-h-[60vh] overflow-y-auto divide-y divide-line">
                         {move || match items.get() {
-                            None => (0..3).map(|_| view! {
-                                <li class="px-4 py-3 flex gap-3"><div class="skeleton size-8 rounded-full"></div><div class="flex-1 space-y-2"><div class="skeleton h-3 w-3/4"></div><div class="skeleton h-3 w-1/2"></div></div></li>
-                            }).collect_view().into_any(),
+                            None => view! { <li><crate::ui::Loader min_h="180px" /></li> }.into_any(),
                             Some(list) if list.is_empty() => view! {
                                 <li class="px-6 pb-6">
                                     <div>

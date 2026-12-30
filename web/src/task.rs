@@ -356,11 +356,7 @@ pub fn TaskDrawer(
                 })}
                 <Show when=move || missing.get()><p class="p-6 text-muted">"This task no longer exists."</p></Show>
                 <Show when=move || task.with(|t| t.is_none()) && !missing.get()>
-                    <div class="p-6 space-y-4" aria-busy="true">
-                        <div class="skeleton h-7 w-2/3"></div><div class="skeleton h-20"></div>
-                        <div class="grid grid-cols-2 gap-4">{(0..6).map(|_| view! { <div class="skeleton h-10"></div> }).collect_view()}</div>
-                        <div class="skeleton h-28"></div>
-                    </div>
+                    <div class="p-6"><crate::ui::Loader size=48 min_h="360px" /></div>
                 </Show>
                 {move || {
                     // Rebuilt on every load, like the form's `key` in the Next app: inputs show the saved values.

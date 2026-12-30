@@ -81,6 +81,7 @@ fn main() {
     console_error_panic_hook::set_once();
     live_ui::install_reporter();
     api::watch_visits();
+    if let Some(boot) = leptos::prelude::document().get_element_by_id("omx-boot") { boot.remove(); }
     leptos::mount::mount_to_body(App);
 }
 

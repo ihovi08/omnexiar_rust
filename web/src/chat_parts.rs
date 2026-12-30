@@ -638,9 +638,7 @@ pub fn FilesPanel(channel_id: String, #[prop(into)] channel_name: String, versio
                 {move || match data.get() {
                     Some(Err(())) => { let load = load.clone(); view! { <div class="p-4">{recovery("error", ci::XCIRCLE_FILL, "Couldn’t load files".into(), Some("Check your connection.".into()),
                         Some(view! { <button class="btn-secondary btn-sm" on:click=move |_| load()>"Try again"</button> }.into_any()))}</div> }.into_any() }
-                    None => view! { <div class="p-4"><div class="space-y-3" aria-busy="true" aria-label="Loading">
-                        {(0..4).map(|_| view! { <div class="flex items-center gap-3"><div class="skeleton size-8 shrink-0"></div><div class="flex-1 space-y-1.5"><div class="skeleton h-2.5 w-[220px] max-w-full"></div><div class="skeleton h-2.5 w-[140px] max-w-full"></div></div></div> }).collect_view()}
-                    </div></div> }.into_any(),
+                    None => view! { <div class="p-4"><crate::ui::Loader min_h="200px" /></div> }.into_any(),
                     Some(Ok(d)) => match tab.get() {
                         "media" => {
                             let lf = local_list();
@@ -716,7 +714,7 @@ fn noun(kind: &str) -> &'static str { match kind { "TASK" => "task", "INVOICE" =
 /// The card on a message, as this viewer may see it (cards: message id → card, None = no access; missing = loading).
 pub fn message_card(kind: &str, card: Option<Option<Card>>) -> AnyView {
     match card {
-        None => view! { <div class="w-[min(380px,100%)] h-[60px] rounded-lg border border-hover skeleton" aria-label=format!("Loading {}", noun(kind))></div> }.into_any(),
+        None => view! { <div class="w-[min(380px,100%)] h-[60px] rounded-lg border border-hover grid place-items-center" aria-label=format!("Loading {}", noun(kind))><crate::ui::Loader size=24 min_h="58px" /></div> }.into_any(),
         Some(None) => view! {
             <div class="w-[min(380px,100%)] flex items-center gap-3 rounded-lg border border-hover bg-surface-2 px-3 py-2.5">
                 <span class="size-10 shrink-0 rounded bg-surface grid place-items-center"><Svg html=ic(ci::L_LOCK, "size-4 text-muted") /></span>

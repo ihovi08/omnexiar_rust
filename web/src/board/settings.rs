@@ -222,7 +222,7 @@ pub(super) fn ProjectSettings(board_id: String, refresh: Callback<()>, close: Ca
             return if failed.get() {
                 view! { <p class="text-sm text-muted" role="alert">"Couldn’t load the project settings. Close this and try again."</p> }.into_any()
             } else {
-                view! { <div class="space-y-3" aria-busy="true"><div class="skeleton h-24"></div><div class="skeleton h-16"></div><div class="skeleton h-24"></div></div> }.into_any()
+                view! { <crate::ui::Loader min_h="256px" /> }.into_any()
             };
         };
         let can = d.can_manage;
@@ -568,7 +568,7 @@ fn MembersModal(board_id: String, refresh: Callback<()>, back: Callback<()>, ask
         <Modal title="Members & access" size="520" close=back
             description="With no members, everyone in the workspace can open this board. Add members to limit it to them — the board owner and managers always have access.">
             {move || match data.get() {
-                None => view! { <div class="space-y-2" aria-busy="true"><div class="skeleton h-11"></div><div class="skeleton h-11"></div></div> }.into_any(),
+                None => view! { <crate::ui::Loader size=32 min_h="96px" /> }.into_any(),
                 Some(d) => {
                     let restricted = !d.members.is_empty();
                     let owner_id = d.owner.as_ref().map(|o| o.id.clone());
@@ -781,7 +781,7 @@ pub(super) fn TrashModal(board_id: String, refresh: Callback<()>, back: Callback
     view! {
         <Modal title="Trash" close=back description="Deleted tasks stay here for 30 days with their checklist, comments and history, then they’re deleted for good.">
             {move || match items.get() {
-                None => view! { <div class="space-y-2" aria-busy="true"><div class="skeleton h-11"></div><div class="skeleton h-11"></div></div> }.into_any(),
+                None => view! { <crate::ui::Loader size=32 min_h="96px" /> }.into_any(),
                 Some(list) if list.is_empty() => view! { <p class="text-sm text-muted">"The Trash is empty."</p> }.into_any(),
                 Some(list) => view! {
                     <ul class="divide-y divide-line border-y border-line" aria-label="Deleted tasks">

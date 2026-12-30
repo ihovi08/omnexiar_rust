@@ -21,15 +21,7 @@ const EMPTY_GHOST: &str = "inline-flex items-center justify-center h-control px-
 
 
 fn skeleton() -> impl IntoView {
-    view! {
-        <div class="h-full flex" aria-busy="true" aria-label="Loading">
-            <aside class="w-[340px] shrink-0 hidden md:flex flex-col gap-3 bg-surface border-r border-line p-3">
-                <div class="skeleton h-9 w-full rounded-full"></div>
-                {(0..6).map(|_| view! { <div class="flex items-center gap-2.5 px-2.5 py-2"><div class="skeleton size-9 rounded-full shrink-0"></div><div class="flex-1 space-y-1.5"><div class="skeleton h-2.5 w-[140px]"></div><div class="skeleton h-2.5 w-[200px] max-w-full"></div></div></div> }).collect_view()}
-            </aside>
-            <section class="flex-1 flex flex-col bg-ink"><div class="min-h-[64px] border-b border-line"></div></section>
-        </div>
-    }
+    view! { <div class="h-full flex"><crate::ui::Loader size=56 min_h="100%" class="flex-1" /></div> }
 }
 
 /// /chat: opens the first chat (#announcements, created on first visit).

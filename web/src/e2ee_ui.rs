@@ -544,7 +544,7 @@ pub fn PrivacyPanel(channel_id: String, other: Option<(String, String)>, timer: 
                         </div>
                         {move || (was.get() && !verified.get()).then(|| view! { <p class="text-xs leading-[1.5] text-warning" role="alert">{format!("{name2}’s security keys changed since you verified them. Compare the new safety number.")}</p> })}
                         {move || match number.get() {
-                            None => view! { <div class="skeleton h-[92px] w-full rounded-lg"></div> }.into_any(),
+                            None => view! { <crate::ui::Loader size=32 min_h="92px" /> }.into_any(),
                             Some(Err(e)) => view! { <p class="text-xs leading-[1.5] text-muted">{e}</p> }.into_any(),
                             Some(Ok(n)) => view! {
                                 <div class="grid grid-cols-4 gap-x-3 gap-y-1.5 rounded-lg bg-surface-2 px-4 py-3 font-mono text-sm tabular-nums tracking-wider text-fg" data-safety-number=n.clone() aria-label="Safety number">

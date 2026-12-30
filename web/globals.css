@@ -203,8 +203,24 @@ body { background: var(--color-ink); color: var(--color-fg); }
   /* Reduce motion: no animated transitions; the live pulse stops (Doc / Accessibility · 2.3.3) */
   *, *::before, *::after { animation: none !important; animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
-.skeleton { background: linear-gradient(90deg, var(--color-surface-2) 25%, #303030 50%, var(--color-surface-2) 75%); background-size: 200% 100%; animation: shimmer 1.2s infinite; border-radius: 6px; }
-@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+/* Loading (ui.rs Loader): the Omnexiar symbol breathing inside a turning brand-blue ring. It fades in after 150 ms, so
+   a quick load shows nothing; with reduced motion it only pulses softly. */
+.omx-loader-box { display: grid; place-items: center; width: 100%; }
+.omx-loader { --omx-loader: 40px; position: relative; display: grid; place-items: center; width: var(--omx-loader); height: var(--omx-loader);
+  opacity: 0; animation: omx-loader-in .25s ease-out .15s forwards; }
+.omx-loader img { width: 100%; height: 100%; animation: omx-breathe 1.6s ease-in-out infinite; }
+.omx-loader::before { content: ""; position: absolute; inset: calc(var(--omx-loader) * -0.22); border-radius: 9999px;
+  border: 2px solid rgb(22 118 244 / .15); border-top-color: #1676F4; animation: omx-spin .9s linear infinite; }
+@keyframes omx-loader-in { to { opacity: 1; } }
+@keyframes omx-breathe { 0%, 100% { transform: scale(.88); } 50% { transform: scale(1); } }
+@keyframes omx-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .omx-loader::before { animation: none; border-color: rgb(22 118 244 / .25); }
+  .omx-loader img { animation: omx-pulse 1.6s ease-in-out infinite; }
+}
+@keyframes omx-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+/* Old placeholder shapes still in markup show nothing: the loader stands in for the group. */
+.skeleton { background: transparent; }
 
 /* Dark scrollbars & native controls */
 * { scrollbar-color: #7a7a7a transparent; }

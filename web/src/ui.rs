@@ -356,96 +356,63 @@ pub fn Prompt(
     }.into_any()
 }
 
-// ─── Skeletons ─────────────────────────────────────────────────────────────────────────────────────────────────────
-// Shimmering placeholder shapes (globals.css .skeleton) shown while a screen or panel loads, laid out like the content
-// that replaces them so nothing jumps. Screen readers hear "Loading…" once per placeholder group.
+// ─── Loading ───────────────────────────────────────────────────────────────────────────────────────────────────────
+// While a screen or panel loads: the Omnexiar symbol breathing inside a turning ring (globals.css .omx-loader). It
+// fades in after a moment, so a quick load shows nothing at all. The Skel* names stay for the places that used
+// placeholder shapes (rows, cards, text, a page); each keeps roughly the height of what it stood for, so nothing jumps when the content lands.
+// Screen readers hear "Loading…" once.
 
-/// One placeholder shape; `class` sets its size (e.g. "h-4 w-1/2").
-#[component]
-pub fn Skel(#[prop(into, optional)] class: String) -> impl IntoView {
-    view! { <div class=format!("skeleton {}", if class.is_empty() { "h-4 w-full" } else { class.as_str() }) aria-hidden="true"></div> }
+thread_local! {
+    // The loaders on screen, oldest first: only the oldest shows its symbol, so a screen loading several parts at
+    // once shows one loader, not one per part (the others keep their space).
+    static LOADERS: ArcRwSignal<Vec<u64>> = ArcRwSignal::new(Vec::new());
+    static NEXT_LOADER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Rows of a list or table: a dot or avatar, a title line and a shorter caption, and a value on the right.
+/// The Omnexiar loader, centred in a box of at least `min_h` (a CSS length). `size` is the symbol's size in pixels.
+#[component]
+pub fn Loader(#[prop(default = 40)] size: u32, #[prop(into, default = "6rem".to_string())] min_h: String, #[prop(into, optional)] class: String) -> impl IntoView {
+    let id = NEXT_LOADER.with(|n| { n.set(n.get() + 1); n.get() });
+    let list = LOADERS.with(|l| l.clone());
+    list.update(|v| v.push(id));
+    let gone = list.clone();
+    on_cleanup(move || gone.update(|v| v.retain(|x| *x != id)));
+    let first = move || list.with(|v| v.first() == Some(&id));
+    view! {
+        <div role="status" aria-busy="true" class=format!("omx-loader-box {class}") style=format!("min-height:{min_h}")>
+            <span class="sr-only">"Loading…"</span>
+            <Show when=first.clone()>
+                <span class="omx-loader" style=format!("--omx-loader:{size}px") aria-hidden="true">
+                    <img src="/brand/omnexiar-symbol.svg" alt="" width=size height=size />
+                </span>
+            </Show>
+        </div>
+    }
+}
+
+/// Where a list or table loads: the loader, as tall as the rows it stands for.
 #[component]
 pub fn SkelRows(#[prop(default = 6)] rows: usize, #[prop(optional)] avatar: bool) -> impl IntoView {
-    const W: [&str; 6] = ["w-2/5", "w-1/3", "w-1/2", "w-1/4", "w-2/5", "w-1/3"];
-    view! {
-        <div role="status" aria-busy="true" class="flex flex-col">
-            <span class="sr-only">"Loading…"</span>
-            {(0..rows).map(|i| view! {
-                <div class="flex items-center gap-3 px-4 py-3.5">
-                    {avatar.then(|| view! { <div class="skeleton size-8 shrink-0 rounded-full" aria-hidden="true"></div> })}
-                    <div class="flex-1 min-w-0 flex flex-col gap-2">
-                        <Skel class=format!("h-3.5 {}", W[i % W.len()]) />
-                        <Skel class="h-3 w-1/5" />
-                    </div>
-                    <Skel class="h-3.5 w-16 shrink-0" />
-                </div>
-            }).collect_view()}
-        </div>
-    }
+    let _ = avatar;
+    view! { <Loader min_h=format!("{}px", (rows.max(2) * 56).min(448)) /> }
 }
 
-/// A grid of cards: a heading, a big figure and a line or two.
+/// Where a grid of cards loads.
 #[component]
 pub fn SkelCards(#[prop(default = 4)] n: usize, #[prop(into, optional)] class: String) -> impl IntoView {
-    let grid = if class.is_empty() { "grid gap-4 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4".to_string() } else { class };
-    view! {
-        <div role="status" aria-busy="true" class=grid>
-            <span class="sr-only">"Loading…"</span>
-            {(0..n).map(|_| view! {
-                <div class="card p-5 flex flex-col gap-3">
-                    <Skel class="h-4 w-1/3" />
-                    <Skel class="h-8 w-1/2" />
-                    <Skel class="h-3 w-2/3" />
-                </div>
-            }).collect_view()}
-        </div>
-    }
+    let _ = (n, class);
+    view! { <Loader min_h="140px" /> }
 }
 
-/// A block of text: a few lines of varying length.
+/// Where a block of text loads.
 #[component]
 pub fn SkelText(#[prop(default = 3)] lines: usize) -> impl IntoView {
-    const W: [&str; 4] = ["w-full", "w-11/12", "w-4/5", "w-2/3"];
-    view! {
-        <div role="status" aria-busy="true" class="flex flex-col gap-2.5">
-            <span class="sr-only">"Loading…"</span>
-            {(0..lines).map(|i| view! { <Skel class=format!("h-3.5 {}", W[i % W.len()]) /> }).collect_view()}
-        </div>
-    }
+    view! { <Loader size=32 min_h=format!("{}px", (lines.max(2) * 24).max(64)) /> }
 }
 
-/// A whole screen: title and caption, a toolbar, then `kind` content ("cards" → summary cards over a list,
-/// "list" → a list in a card, "detail" → a two-column document view).
+/// A whole screen loading: the loader in the middle of the page.
 #[component]
 pub fn SkelPage(#[prop(default = "list")] kind: &'static str) -> impl IntoView {
-    view! {
-        <div class="page" role="status" aria-busy="true">
-            <span class="sr-only">"Loading…"</span>
-            <div class="flex items-end justify-between gap-4">
-                <div class="flex flex-col gap-2.5 flex-1"><Skel class="h-8 w-56" /><Skel class="h-4 w-80 max-w-full" /></div>
-                <Skel class="h-9 w-28 rounded-full" />
-            </div>
-            {match kind {
-                "cards" => view! {
-                    <div class="mt-8 flex flex-col gap-6">
-                        <SkelCards n=4 />
-                        <div class="card"><SkelRows rows=5 /></div>
-                    </div>
-                }.into_any(),
-                "detail" => view! {
-                    <div class="mt-8 grid gap-6 lg:grid-cols-[1fr_320px]">
-                        <div class="card p-6 flex flex-col gap-5"><Skel class="h-6 w-1/3" /><SkelText lines=6 /><SkelText lines=4 /></div>
-                        <div class="card p-5 flex flex-col gap-4">{(0..5).map(|_| view! { <div class="flex flex-col gap-2"><Skel class="h-3 w-1/3" /><Skel class="h-4 w-2/3" /></div> }).collect_view()}</div>
-                    </div>
-                }.into_any(),
-                _ => view! {
-                    <div class="mt-8 flex gap-2">{(0..3).map(|_| view! { <Skel class="h-9 w-24 rounded-full" /> }).collect_view()}</div>
-                    <div class="card mt-4"><SkelRows rows=8 /></div>
-                }.into_any(),
-            }}
-        </div>
-    }
+    let _ = kind;
+    view! { <div class="page"><Loader size=56 min_h="60vh" /></div> }
 }

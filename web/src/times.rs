@@ -1286,7 +1286,7 @@ pub fn CalendarTab() -> impl IntoView {
         {move || match (data.get(), error.get()) {
             (Some(c), _) => cal_body(c, mode_day.get(), day_q.get(), ui, pick, drag, now).into_any(),
             (None, Some(e)) => view! { <p class="text-sm text-delayed" role="alert">{e}</p> }.into_any(),
-            (None, None) => view! { <div aria-busy="true" aria-label="Loading calendar" class="skeleton min-h-[640px] rounded-xl"></div> }.into_any(),
+            (None, None) => view! { <div aria-label="Loading calendar"><crate::ui::Loader size=56 min_h="640px" /></div> }.into_any(),
         }}
         {move || pick.get().map(|p| {
             let tasks = data.with_untracked(|d| d.as_ref().map(|d| d.tasks.clone()).unwrap_or_default());
