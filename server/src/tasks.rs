@@ -159,7 +159,7 @@ pub async fn detail(State(state): State<Shared>, me: Me, Path(id): Path<String>)
             json!({ "id": fid, "name": name, "type": kind, "options": options, "value": value })
         })
         .collect();
-    let columns: Vec<(String, String)> = sqlx::query_as(r#"select id, name from "Column" where "boardId" = $1 order by position"#)
+    let columns: Vec<(String, String, String)> = sqlx::query_as(r#"select id, name, color from "Column" where "boardId" = $1 order by position"#)
         .bind(&b.id)
         .fetch_all(&state.db)
         .await?;
@@ -182,7 +182,7 @@ pub async fn detail(State(state): State<Shared>, me: Me, Path(id): Path<String>)
         "canEdit": acc == Access::Edit && b.archived_at.is_none() && !parent_archived,
         "checklist": checklist.into_iter().map(|(i, text, done)| json!({ "id": i, "text": text, "done": done })).collect::<Vec<_>>(),
         "comments": comments, "timeEntries": entries, "activity": activity, "fields": fields,
-        "columns": columns.into_iter().map(|(i, n)| json!({ "id": i, "name": n })).collect::<Vec<_>>(),
+        "columns": columns.into_iter().map(|(i, n, c)| json!({ "id": i, "name": n, "color": c })).collect::<Vec<_>>(),
         "runningSince": running.map(|r| iso(Some(r.1))),
         "me": me.id,
     })))

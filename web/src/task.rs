@@ -9,6 +9,18 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const PRIORITIES: [&str; 4] = ["LOW", "MEDIUM", "HIGH", "URGENT"];
+/// Eye with a slash, for "Hide from client".
+const EYE_OFF: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" class="size-4 text-subtle shrink-0"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>"#;
+fn initials(name: &str) -> String { name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase() }
+/// Same icon and colour as the priority control on board cards.
+fn priority_icon(p: &str) -> (&'static str, &'static str) {
+    match p {
+        "URGENT" => (r#"<path d="M4 22V4a1 1 0 0 1 .4-.8A6 6 0 0 1 8 2c3 0 5 2 7.333 2q2 0 3.067-.8A1 1 0 0 1 20 4v10a1 1 0 0 1-.4.8A6 6 0 0 1 16 16c-3 0-5-2-8-2a6 6 0 0 0-4 1.528"/>"#, "text-delayed"),
+        "HIGH" => (r#"<path d="m17 11-5-5-5 5"/><path d="m17 18-5-5-5 5"/>"#, "text-warning"),
+        "MEDIUM" => (r#"<line x1="5" x2="19" y1="9" y2="9"/><line x1="5" x2="19" y1="15" y2="15"/>"#, "text-brand-text"),
+        _ => (ui::lucide::CHEVRON_DOWN, "text-subtle"),
+    }
+}
 /// The filled Blocked triangle (same as on board cards).
 const BLOCKED_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false" class="size-4 text-delayed"><path fill-rule="evenodd" d="M10.27 3.5a2 2 0 0 1 3.46 0l8.2 14.2a2 2 0 0 1-1.73 3H3.8a2 2 0 0 1-1.73-3l8.2-14.2ZM11 9h2v5h-2V9Zm0 7h2v2h-2v-2Z"/></svg>"#;
 const REACTIONS: [&str; 6] = ["👍", "👀", "🎉", "✅", "❤️", "😄"];
@@ -116,6 +128,8 @@ struct Field {
 struct Col {
     id: String,
     name: String,
+    #[serde(default)]
+    color: String,
 }
 
 fn cap(p: &str) -> String {
@@ -469,11 +483,15 @@ where
 
             <div class=if is_running { "rounded-xl px-4 py-[14px] flex items-center gap-4 bg-card-selected" } else { "rounded-xl px-4 py-[14px] flex items-center gap-4 bg-surface-2" }>
                 <TimerButton task_id=task_id.clone() running=is_running changed=changed locked=locked && !is_running />
-                <div class="flex-1">
-                    <p class="text-xs leading-[1.5] text-muted">{if is_running { "Timer running" } else if locked { "Only the assignee can track time" } else { "Track time on this task" }}</p>
-                    <p class=if is_running { "text-2xl leading-[1.25] font-bold tracking-[-0.12px] tabular-nums text-brand-text" } else { "text-2xl leading-[1.25] font-bold tracking-[-0.12px] tabular-nums text-fg" }>
-                        {move || ui::fmt_duration(total(), true)}
+                <div class="flex-1 min-w-0">
+                    // Logged so far ("4h 20m logged"); while the timer runs, the live time.
+                    <p class="flex items-baseline gap-2">
+                        <span class=if is_running { "text-2xl leading-[1.25] font-bold tracking-[-0.12px] tabular-nums text-brand-text" } else { "text-2xl leading-[1.25] font-bold tracking-[-0.12px] tabular-nums text-fg" }>
+                            {move || if is_running { ui::fmt_duration(total(), true) } else { ui::fmt_duration(total(), false) }}
+                        </span>
+                        <span class="text-[13px] leading-[1.5] text-muted">{if is_running { "running" } else { "logged" }}</span>
                     </p>
+                    {(locked && !is_running).then(|| view! { <p class="text-xs leading-[1.5] text-faint">"Only the assignee can track time on this task"</p> })}
                 </div>
                 {estimate.map(|m| view! {
                     <div class="text-right">
@@ -487,20 +505,37 @@ where
 
             <div class="grid grid-cols-2 gap-x-4 gap-y-4">
                 <FieldBox label="Status">
-                    <select class="input" disabled=read_only on:change=move |e| save(json!({ "columnId": event_target_value(&e) }))>
+                    <div class="relative">
+                    <span class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 size-2 rounded-full" aria-hidden="true"
+                        style:background=d.with_value(|d| d.columns.iter().find(|c| c.id == d.column_id).map(|c| c.color.clone()).unwrap_or_default())></span>
+                    <select class="input !pl-9" disabled=read_only on:change=move |e| save(json!({ "columnId": event_target_value(&e) }))>
                         {d.with_value(|d| d.columns.iter().map(|c| view! { <option value=c.id.clone() selected=c.id == d.column_id>{c.name.clone()}</option> }).collect_view())}
                     </select>
+                    </div>
                 </FieldBox>
                 <FieldBox label="Assignee">
-                    <select class="input" disabled=read_only on:change=move |e| { let v = event_target_value(&e); save(json!({ "assigneeId": if v.is_empty() { Value::Null } else { Value::String(v) } })) }>
+                    <div class="relative">
+                    {move || {
+                        let a = d.with_value(|d| d.assignee_id.clone());
+                        let name = a.and_then(|a| users.get().into_iter().find(|u| u.id == a).map(|u| u.name));
+                        match name {
+                            Some(n) => view! { <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-6 rounded-full bg-[#4a4a4a] text-[10px] font-semibold text-fg grid place-items-center" aria-hidden="true">{initials(&n)}</span> }.into_any(),
+                            None => view! { <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-6 rounded-full bg-surface grid place-items-center text-subtle" aria-hidden="true"><Svg html=ui::lucide(ui::lucide::USER_PLUS, "size-3.5") /></span> }.into_any(),
+                        }
+                    }}
+                    <select class="input !pl-11" disabled=read_only on:change=move |e| { let v = event_target_value(&e); save(json!({ "assigneeId": if v.is_empty() { Value::Null } else { Value::String(v) } })) }>
                         <option value="">"Unassigned"</option>
                         {move || { let a = d.with_value(|d| d.assignee_id.clone()); users.get().into_iter().map(|u| { let sel = Some(&u.id) == a.as_ref(); view! { <option value=u.id selected=sel>{u.name}</option> } }).collect_view() }}
                     </select>
+                    </div>
                 </FieldBox>
                 <FieldBox label="Priority">
-                    <select class="input" disabled=read_only on:change=move |e| save(json!({ "priority": event_target_value(&e) }))>
+                    <div class="relative">
+                    {d.with_value(|d| { let (icon, tone) = priority_icon(&d.priority); view! { <span class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2" aria-hidden="true"><Svg html=ui::lucide_w(icon, &format!("size-4 {tone}"), 2.5) /></span> } })}
+                    <select class="input !pl-10" disabled=read_only on:change=move |e| save(json!({ "priority": event_target_value(&e) }))>
                         {d.with_value(|d| PRIORITIES.iter().map(|p| view! { <option value=*p selected=*p == d.priority>{cap(p)}</option> }).collect_view())}
                     </select>
+                    </div>
                 </FieldBox>
                 <FieldBox label="Due date">
                     // Pick a day: an existing time of day is kept, a new date is due at end of day.
@@ -550,9 +585,10 @@ where
                 let hidden = d.with_value(|d| d.client_hidden);
                 view! {
                     <div class="flex items-center gap-3 rounded-xl bg-surface-2 px-4 py-3">
+                        <Svg html=EYE_OFF.to_string() />
                         <div class="flex-1 min-w-0">
                             <p id="hide-client-label" class="text-sm leading-[1.5] font-medium">"Hide from client"</p>
-                            <p class="text-xs leading-[1.5] text-muted">{if hidden { format!("{org} can’t see this task or any of its comments.") } else { format!("{org} can see this task and the comments marked visible to them.") }}</p>
+                            <p class="text-xs leading-[1.5] text-faint">{if hidden { format!("{org} can’t see this task or any of its comments.") } else { format!("{org} can see this task and the comments marked visible to them.") }}</p>
                         </div>
                         <button type="button" role="switch" aria-checked=hidden.to_string() aria-labelledby="hide-client-label" disabled=read_only
                             on:click=move |_| save(json!({ "clientHidden": !hidden }))

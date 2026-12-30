@@ -219,19 +219,6 @@ fn duration(sec: i64) -> String {
     if h > 0 { format!("{h}h {m:02}m") } else { format!("{m}m") }
 }
 
-/// The 28px progress ring on each board pill.
-fn ring(done: i64, total: i64) -> impl IntoView {
-    let circ = 2.0 * std::f64::consts::PI * 12.04;
-    let dash = if total > 0 { circ * done as f64 / total as f64 } else { 0.0 };
-    view! {
-        <svg viewBox="0 0 28 28" class="size-7 shrink-0 -rotate-90" aria-hidden="true">
-            <circle cx="14" cy="14" r="12.04" fill="none" stroke-width="3.92" class="stroke-hover"></circle>
-            <circle cx="14" cy="14" r="12.04" fill="none" stroke-width="3.92" class="stroke-brand" stroke-linecap="round"
-                stroke-dasharray=format!("{dash} {circ}")></circle>
-        </svg>
-    }
-}
-
 #[component]
 pub fn BoardPage() -> impl IntoView {
     let params = use_params_map();
@@ -510,21 +497,21 @@ fn ProjectView(page: Page, refresh: Callback<()>, state: ViewState) -> impl Into
                             view! {
                                 <A href=format!("/boards/{}", b.id) attr:aria-current=on.then_some("page") attr:aria-label=label
                                     attr:class=if on {
-                                        "h-10 shrink-0 inline-flex items-center gap-2.5 pl-1.5 pr-4 rounded-full transition-colors bg-brand-subtle border-[1.5px] border-brand touch-pan-x"
+                                        "h-10 shrink-0 inline-flex items-center gap-2 px-4 rounded-full bg-surface-2 touch-pan-x"
                                     } else {
-                                        "h-10 shrink-0 inline-flex items-center gap-2.5 pl-1.5 pr-4 rounded-full transition-colors bg-surface border border-line hover:bg-surface-2 touch-pan-x"
+                                        "h-10 shrink-0 inline-flex items-center gap-2 px-4 rounded-full hover:bg-surface-2 touch-pan-x"
                                     }>
-                                    {ring(b.done, b.total)}
                                     <span class="size-2 rounded-full shrink-0" aria-hidden="true" style:background=b.color.clone()></span>
                                     <span class="text-sm leading-[1.4] font-semibold text-fg whitespace-nowrap">{b.name.clone()}</span>
+                                    {(b.total > 0 && b.done == b.total).then(|| view! { <Svg html=ui::lucide_w(ui::lucide::CIRCLE_CHECK, "size-3.5 text-delivered", 2.5) /> })}
                                     <span class="text-[13px] leading-[1.4] font-medium text-faint tabular-nums">{format!("{}/{}", b.done, b.total)}</span>
                                 </A>
                             }
                         }).collect_view()}
                         {can_edit.then(|| view! {
                             <button type="button" aria-label="Add a new board" on:click=move |_| adding_board.set(true)
-                                class="h-10 shrink-0 inline-flex items-center gap-1 px-2 text-sm font-semibold text-brand-text hover:underline">
-                                <Icon svg=icons::LUCIDE_PLUS />"Add new"
+                                class="h-10 shrink-0 inline-flex items-center gap-2 px-3 rounded-full text-[13px] font-medium text-muted hover:bg-surface-2 hover:text-fg">
+                                <Svg html=ui::fill(fill::PLUS_CIRCLE, "size-4 text-subtle") />"New board"
                             </button>
                         })}
                     </div>
@@ -658,7 +645,8 @@ fn Kanban(
         let msg = if from == col { if top { format!("Moved “{title}” to the top") } else { format!("Moved “{title}” to the bottom") } } else { format!("Moved “{title}” to {name}") };
         t.action(msg, "Undo", false, move || move_task(task.clone(), from.clone(), old_pos));
     });
-    provide_context(CardCtx { columns: StoredValue::new(col_list), place, refresh });
+    let col_colors: Vec<String> = board.columns.iter().map(|c| c.color.clone()).collect();
+    provide_context(CardCtx { columns: StoredValue::new(col_list), colors: StoredValue::new(col_colors), place, refresh });
     let adding_col = RwSignal::new(false);
     let col_error = RwSignal::new(None::<String>);
     let add_column = move |ev: leptos::ev::SubmitEvent| {

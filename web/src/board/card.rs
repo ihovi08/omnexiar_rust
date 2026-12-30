@@ -16,6 +16,8 @@ use wasm_bindgen::JsCast;
 pub(super) struct CardCtx {
     /// (id, name) of every column, in order. The last one is Done.
     pub columns: StoredValue<Vec<(String, String)>>,
+    /// Each column's dot colour, in the same order.
+    pub colors: StoredValue<Vec<String>>,
     /// Move a task to a column, at its top (true) or bottom (false). Shows "Moved to … · Undo".
     pub place: Callback<(String, String, bool)>,
     pub refresh: Callback<()>,
@@ -515,28 +517,28 @@ where
                             on:keydown=move |e| menu_keys(&e, move || close_menu("card"))>
                             <button type="button" role="menuitem" autofocus class=ROW
                                 on:click=move |_| { menu.set(None); if let Some(o) = open { o.0.run(id.get_value()) } }>
-                                <Svg html=ui::lucide(OPEN, "size-4 text-subtle") /><span class="flex-1">"Open task"</span>
+                                <Svg html=filled(OPEN_FILL, "size-4 text-subtle") /><span class="flex-1">"Open task"</span>
                                 <span class="text-xs text-faint">"Enter"</span>
                             </button>
                             {if mine {
                                 if running.get_untracked() {
                                     view! { <button type="button" role="menuitem" class=ROW on:click=move |_| { close_menu("card"); stop() }>
-                                        <Svg html=ui::lucide(ui::lucide::SQUARE, "size-4 text-subtle") /><span class="flex-1">"Stop timer"</span></button> }.into_any()
+                                        <Svg html=ui::lucide(ui::lucide::SQUARE, "size-4 text-subtle fill-current") /><span class="flex-1">"Stop timer"</span></button> }.into_any()
                                 } else {
                                     view! { <button type="button" role="menuitem" class=ROW on:click=move |_| { close_menu("card"); start() }>
-                                        <Svg html=ui::lucide(ui::lucide::PLAY, "size-4 text-subtle") /><span class="flex-1">"Start timer"</span></button> }.into_any()
+                                        <Svg html=ui::lucide(ui::lucide::PLAY, "size-4 text-subtle fill-current") /><span class="flex-1">"Start timer"</span></button> }.into_any()
                                 }
                             } else if let Some((_, n)) = has_assignee.clone() {
                                 view! { <div role="menuitem" aria-disabled="true" class=ROW>
-                                    <Svg html=ui::lucide(ui::lucide::PLAY, "size-4") /><span class="flex-1">"Start timer"</span>
+                                    <Svg html=ui::lucide(ui::lucide::PLAY, "size-4 fill-current") /><span class="flex-1">"Start timer"</span>
                                     <span class="text-xs truncate max-w-[96px]">{format!("{} only", n.split_whitespace().next().unwrap_or(&n))}</span></div> }.into_any()
                             } else if can_edit {
                                 view! { <button type="button" role="menuitem" class=ROW on:click=move |_| { close_menu("card"); assign_me(true) }>
-                                    <Svg html=ui::lucide(ui::lucide::PLAY, "size-4 text-subtle") /><span class="flex-1">"Assign to me and start timer"</span></button> }.into_any()
+                                    <Svg html=ui::lucide(ui::lucide::PLAY, "size-4 text-subtle fill-current") /><span class="flex-1">"Assign to me and start timer"</span></button> }.into_any()
                             } else { ().into_any() }}
                             {(can_edit && !mine).then(|| view! {
                                 <button type="button" role="menuitem" class=ROW on:click=move |_| { close_menu("card"); assign_me(false) }>
-                                    <Svg html=ui::lucide(USER, "size-4 text-subtle") /><span class="flex-1">"Assign to me"</span>
+                                    <Svg html=filled(USER_FILL, "size-4 text-subtle") /><span class="flex-1">"Assign to me"</span>
                                 </button>
                             })}
                             {can_edit.then(|| {
@@ -544,14 +546,18 @@ where
                                 let here3 = here.clone();
                                 view! {
                                     <p class="px-2.5 pt-3 pb-1.5 text-xs font-semibold text-faint">"Move to"</p>
-                                    {cols.into_iter().map(|(cid, cname)| {
+                                    {cols.into_iter().zip(ctx.colors.get_value().into_iter().chain(std::iter::repeat(String::from("#CCCCCC")))).map(|((cid, cname), color)| {
                                         let on = cid == here;
                                         let cname2 = cname.clone();
                                         view! {
                                             <button type="button" role="menuitemradio" aria-checked=on.to_string() aria-disabled=on.then_some("true") class=ROW
                                                 on:click=move |_| { if on { return; } menu.set(None); ctx.place.run((id.get_value(), cid.clone(), false)); }>
+                                                <span class="size-2 mx-1 rounded-full shrink-0" aria-hidden="true" style:background=color></span>
                                                 <span class="flex-1 truncate">{cname2}</span>
-                                                {on.then(|| view! { <span class="text-xs text-faint">"Already here"</span> })}
+                                                {on.then(|| view! {
+                                                    <span class="text-xs text-faint">"Already here"</span>
+                                                    <span class="size-4 rounded-full bg-brand grid place-items-center text-white" aria-hidden="true"><Svg html=ui::lucide_w(ui::lucide::CHECK, "size-2.5", 3.5) /></span>
+                                                })}
                                             </button>
                                         }
                                     }).collect_view()}
@@ -578,3 +584,10 @@ where
 
 /// Filled "text" sheet shown in the meta row when the task has a description.
 const DESCRIPTION_ICON: &str = r#"<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false" class="size-3.5 text-subtle"><path fill-rule="evenodd" d="M4 1.5h8A1.5 1.5 0 0 1 13.5 3v10a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 13V3A1.5 1.5 0 0 1 4 1.5ZM5 4.75h6V6H5V4.75Zm0 2.75h6v1.25H5V7.5Zm0 2.75h4v1.25H5v-1.25Z"/></svg>"#;
+
+/// Filled 16px icons for the card menu.
+const OPEN_FILL: &str = "M3.5 2h9A1.5 1.5 0 0 1 14 3.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12.5v-9A1.5 1.5 0 0 1 3.5 2ZM5 5v1.25h6V5H5Zm0 2.5v1.25h6V7.5H5Zm0 2.5v1.25h4V10H5Z";
+const USER_FILL: &str = "M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-5.5 5.25C2.5 10.9 4.96 9.5 8 9.5s5.5 1.4 5.5 3.75c0 .41-.34.75-.75.75h-9.5a.75.75 0 0 1-.75-.75Z";
+fn filled(d: &str, class: &str) -> String {
+    format!(r#"<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false" class="{class}"><path fill-rule="evenodd" d="{d}"/></svg>"#)
+}
