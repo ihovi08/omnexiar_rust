@@ -9,6 +9,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const PRIORITIES: [&str; 4] = ["LOW", "MEDIUM", "HIGH", "URGENT"];
+/// The filled Blocked triangle (same as on board cards).
+const BLOCKED_ICON: &str = r#"<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false" class="size-4 text-delayed"><path fill-rule="evenodd" d="M10.27 3.5a2 2 0 0 1 3.46 0l8.2 14.2a2 2 0 0 1-1.73 3H3.8a2 2 0 0 1-1.73-3l8.2-14.2ZM11 9h2v5h-2V9Zm0 7h2v2h-2v-2Z"/></svg>"#;
 const REACTIONS: [&str; 6] = ["👍", "👀", "🎉", "✅", "❤️", "😄"];
 
 #[derive(Clone, Deserialize, PartialEq)]
@@ -131,10 +133,13 @@ pub fn TimerButton(
     changed: Callback<()>,
     /// Figma "Up next" row variant: a 28px disc inside the 44px target.
     #[prop(optional)] row: bool,
+    /// Someone else's task: only its assignee can track time on it.
+    #[prop(optional)] locked: bool,
 ) -> impl IntoView {
     let pending = RwSignal::new(false);
     let t = toasts();
     let click = move |_| {
+        if locked { return; }
         pending.set(true);
         let task_id = task_id.clone();
         spawn_local(async move {
@@ -145,9 +150,7 @@ pub fn TimerButton(
             };
             match r {
                 Ok(_) => {
-                    if running {
-                        t.success("Timer stopped");
-                    }
+                    if running { t.success("Timer stopped") } else { t.info("Timer started") }
                 }
                 Err(e) if e.signed_out() => {}
                 Err(e) => t.error(e.error),
@@ -156,7 +159,17 @@ pub fn TimerButton(
             changed.run(());
         });
     };
-    let label = if running { "Stop timer" } else { "Start timer" };
+    let label = if locked { "Only the assignee can track time on this task" } else if running { "Stop timer" } else { "Start timer" };
+    if locked {
+        return view! {
+            <button type="button" aria-disabled="true" title=label aria-label=label
+                class=if row { "rounded-full grid place-items-center shrink-0 size-11 -m-2 cursor-not-allowed" } else { "rounded-full grid place-items-center shrink-0 size-11 cursor-not-allowed" }>
+                <span class=format!("rounded-full grid place-items-center bg-[#383838] text-subtle {}", if row { "size-7" } else { "size-11" })>
+                    <Svg html=lucide(lucide::PLAY, if row { "size-3 fill-current ml-0.5" } else { "size-4 fill-current ml-0.5" }) />
+                </span>
+            </button>
+        }.into_any();
+    }
     view! {
         <button on:click=click disabled=pending title=label aria-label=label aria-pressed=running.to_string()
             class=if row { "group/timer rounded-full grid place-items-center shrink-0 size-11 -m-2" } else { "group/timer rounded-full grid place-items-center shrink-0 size-11" }>
@@ -172,7 +185,7 @@ pub fn TimerButton(
                 }}
             </span>
         </button>
-    }
+    }.into_any()
 }
 
 /// Board-level actions the drawer hands back to the board (archive / restore / delete with Undo toasts).
@@ -283,20 +296,26 @@ pub fn TaskDrawer(
         on_cleanup(move || h.clear());
     }
 
+    // Focus moves into the modal when it opens and goes back to what had it when it closes.
+    let dialog = NodeRef::<leptos::html::Aside>::new();
+    let back_to = document().active_element();
+    Effect::new(move |_| if let Some(d) = dialog.get() { let _ = d.focus(); });
+    on_cleanup(move || if let Some(el) = back_to.as_ref().and_then(|e| wasm_bindgen::JsCast::dyn_ref::<web_sys::HtmlElement>(e)) { let _ = el.focus(); });
+    let confirm_delete = RwSignal::new(None::<i64>);
     let archived = move || task.with(|t| t.as_ref().is_some_and(|t| t.archived_at.is_some()));
     let read_only = Signal::derive(move || !board_editable.get() || archived() || task.with(|t| t.as_ref().is_some_and(|t| !t.can_edit)));
 
     view! {
-        <div class="fixed inset-0 z-50 flex justify-end bg-black/60" on:click=move |_| close_now()>
-            <aside tabindex="-1" role="dialog" aria-modal="true" aria-label=move || task.with(|t| t.as_ref().map(|t| t.title.clone()).unwrap_or("Task".into()))
-                class="w-full max-w-[980px] h-full bg-surface shadow-2xl flex flex-col animate-[slide-in-right_.45s_var(--ease-spring)]"
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 md:p-8" on:click=move |_| close_now()>
+            <aside tabindex="-1" role="dialog" aria-modal="true" node_ref=dialog aria-label=move || task.with(|t| t.as_ref().map(|t| t.title.clone()).unwrap_or("Task".into()))
+                class="w-full max-w-[1120px] h-full md:h-[calc(100dvh-64px)] md:max-h-[980px] bg-surface md:rounded-2xl shadow-2xl flex flex-col overflow-hidden outline-none"
                 on:click=|e| e.stop_propagation()>
-                <div class="shrink-0 border-b border-line pl-6 pr-3 h-14 flex items-center gap-1">
+                <div class="shrink-0 pl-6 pr-3 h-14 flex items-center gap-1">
                     <span class="text-xs leading-[1.5] text-muted flex-1 truncate">
                         {move || task.with(|t| t.as_ref().map(|t| format!("{} · created by {}", t.column_name, t.created_by)).unwrap_or_default())}
                     </span>
-                    <span class="text-xs leading-[1.5] text-delivered mr-2" aria-live="polite">
-                        {move || if saving.get() { view! { <span class="text-muted">"Saving…"</span> }.into_any() } else if saved.get() { "Saved ✓".into_any() } else { "".into_any() }}
+                    <span class="text-xs leading-[1.5] text-muted mr-2" aria-live="polite">
+                        {move || if saving.get() { "Saving…" } else if saved.get() { "Saved" } else { "" }}
                     </span>
                     {move || if archived() {
                         Some(view! { <span class="tag-neutral mr-2">"Archived"</span> })
@@ -310,7 +329,7 @@ pub fn TaskDrawer(
                                 <Svg html=ui::fill(fill::DOTS, "size-[18px]") />
                             </button>
                             <Show when=move || more_open.get()>
-                                <div role="menu" aria-label="Task" class="absolute right-0 top-full mt-1 z-10 w-[200px] rounded-xl border border-line-strong bg-surface-2 p-1.5 shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45)]">
+                                <div role="menu" aria-label="Task" class="absolute right-0 top-full mt-1 z-10 w-[200px] rounded-xl bg-surface-2 p-1.5 shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45)]">
                                     <button role="menuitem" class="w-full flex items-center gap-2.5 px-2.5 min-h-11 rounded text-left text-xs leading-[1.5] text-fg hover:bg-line"
                                         on:click=move |_| {
                                             more_open.set(false);
@@ -320,10 +339,13 @@ pub fn TaskDrawer(
                                         }>
                                         <Svg html=ui::fill(fill::ARCHIVE, "size-4 text-subtle") />"Archive task"
                                     </button>
+                                    <div class="h-2" aria-hidden="true"></div>
                                     <button role="menuitem" class="w-full flex items-center gap-2.5 px-2.5 min-h-11 rounded text-left text-xs leading-[1.5] text-delayed hover:bg-line"
                                         on:click=move |_| {
                                             more_open.set(false);
-                                            let title = task.with_untracked(|t| t.as_ref().map(|t| t.title.clone()).unwrap_or("task".into()));
+                                            let (title, logged) = task.with_untracked(|t| t.as_ref().map(|t| (t.title.clone(), t.time_entries.iter().map(|e| e.duration_sec).sum::<i64>())).unwrap_or(("task".into(), 0)));
+                                            // Deleting takes its hours out of Finance: ask first when it has any.
+                                            if logged >= 60 { confirm_delete.set(Some(logged)); return; }
                                             closing.set_value(true);
                                             actions.delete.run((id.get_value(), title));
                                         }>
@@ -333,8 +355,8 @@ pub fn TaskDrawer(
                             </Show>
                         </div>
                     </Show>
-                    <button class="size-11 grid place-items-center rounded-full hover:bg-surface-2" on:click=move |_| close_now() aria-label="Close task">
-                        <span class="size-3.5 rounded-full bg-fg text-surface grid place-items-center"><Svg html=lucide_w(lucide::X, "size-2.5", 3.0) /></span>
+                    <button class="size-11 grid place-items-center rounded-full text-fg hover:bg-surface-2 outline-none focus-visible:ring-2 focus-visible:ring-brand-text" on:click=move |_| close_now() aria-label="Close task">
+                        <Svg html=lucide_w(lucide::X, "size-5", 2.25) />
                     </button>
                 </div>
                 {move || task.get().filter(|t| t.archived_at.is_some()).map(|t| {
@@ -362,7 +384,7 @@ pub fn TaskDrawer(
                     // Rebuilt on every load, like the form's `key` in the Next app: inputs show the saved values.
                     version.get();
                     task.get_untracked().map(|d| view! {
-                        <div class="flex-1 min-h-0 flex flex-col md:flex-row">
+                        <div class="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
                             <Body d=d.clone() users=users read_only=read_only now=now save=save write=write est_err=est_err details_open=details_open item=item changed=Callback::new(move |_| { changed.run(()); load(); }) />
                             <Panel d=d users=users write=write />
                         </div>
@@ -370,6 +392,30 @@ pub fn TaskDrawer(
                 }}
             </aside>
         </div>
+        {move || confirm_delete.get().map(|secs| {
+            let title = task.with_untracked(|t| t.as_ref().map(|t| t.title.clone()).unwrap_or("task".into()));
+            let (t1, t2) = (title.clone(), title.clone());
+            let cancel = move || confirm_delete.set(None);
+            let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { e.stop_propagation(); confirm_delete.set(None) });
+            on_cleanup(move || esc.remove());
+            view! {
+                <div class="fixed inset-0 z-[90] bg-black/60 grid place-items-center p-4" on:mousedown=move |ev| if ev.target() == ev.current_target() { cancel() }>
+                    <div role="alertdialog" aria-modal="true" aria-labelledby="del-title" aria-describedby="del-body" class="w-full max-w-md rounded-2xl bg-surface-2 p-6 shadow-2xl">
+                        <h2 id="del-title" class="font-semibold text-xl leading-[1.3]">{format!("Delete “{title}”?")}</h2>
+                        <p id="del-body" class="mt-3 text-sm leading-[1.5] text-muted">
+                            {format!("{} of logged time will be removed from Finance and from timesheets. Archive it instead to hide it from the board and keep its hours.", ui::fmt_duration(secs, false))}
+                        </p>
+                        <div class="mt-6 flex flex-wrap justify-end gap-2">
+                            <button type="button" class="btn-ghost btn-sm" on:click=move |_| cancel()>"Cancel"</button>
+                            <button type="button" class="btn-secondary btn-sm" on:click=move |_| { confirm_delete.set(None); closing.set_value(true); actions.delete.run((id.get_value(), t1.clone())); }>
+                                <Svg html=ui::fill(fill::TRASH, "size-4 text-delayed") />"Delete task"
+                            </button>
+                            <button type="button" class="btn-primary btn-sm" autofocus on:click=move |_| { confirm_delete.set(None); closing.set_value(true); actions.archive.run((id.get_value(), t2.clone())); }>"Archive instead"</button>
+                        </div>
+                    </div>
+                </div>
+            }
+        })}
     }
 }
 
@@ -407,8 +453,10 @@ where
     let estimate = d.with_value(|d| d.estimate_minutes.filter(|m| *m > 0));
     let task_id = v(|d| d.id.clone());
     let title0 = v(|d| d.title.clone());
+    // Only the person the task is assigned to tracks time on it (the server refuses anyone else too).
+    let locked = d.with_value(|d| d.assignee_id.as_deref() != Some(d.me.as_str()));
     view! {
-        <div class="flex-1 min-w-0 overflow-y-auto px-6 pt-6 pb-10 space-y-5 md:border-r md:border-line">
+        <div class="md:flex-1 min-w-0 md:overflow-y-auto px-6 pt-2 pb-10 space-y-5">
             <input value=title0.clone() aria-label="Task title" readonly=read_only
                 class="w-full text-2xl leading-[1.25] font-bold tracking-[-0.12px] bg-transparent outline-none focus:bg-surface-2 rounded px-1 -mx-1"
                 on:blur=move |e| {
@@ -419,10 +467,10 @@ where
                     if val != title0 { save(json!({ "title": val })); }
                 } />
 
-            <div class=if is_running { "rounded-lg border px-4 py-[18px] flex items-center gap-4 bg-brand-subtle border-selected" } else { "rounded-lg border px-4 py-[18px] flex items-center gap-4 bg-surface-2 border-line" }>
-                <TimerButton task_id=task_id.clone() running=is_running changed=changed />
+            <div class=if is_running { "rounded-xl px-4 py-[14px] flex items-center gap-4 bg-card-selected" } else { "rounded-xl px-4 py-[14px] flex items-center gap-4 bg-surface-2" }>
+                <TimerButton task_id=task_id.clone() running=is_running changed=changed locked=locked && !is_running />
                 <div class="flex-1">
-                    <p class="text-xs leading-[1.5] text-muted">{if is_running { "Timer running" } else { "Track time on this task" }}</p>
+                    <p class="text-xs leading-[1.5] text-muted">{if is_running { "Timer running" } else if locked { "Only the assignee can track time" } else { "Track time on this task" }}</p>
                     <p class=if is_running { "text-2xl leading-[1.25] font-bold tracking-[-0.12px] tabular-nums text-brand-text" } else { "text-2xl leading-[1.25] font-bold tracking-[-0.12px] tabular-nums text-fg" }>
                         {move || ui::fmt_duration(total(), true)}
                     </p>
@@ -472,10 +520,36 @@ where
                 </FieldBox>
             </div>
 
+            // Blocked: a switch with the reason (the task's blocker note), shown on the card and on Overview.
+            {
+                let note = d.with_value(|d| d.status_note.clone().filter(|n| !n.trim().is_empty()));
+                let on = note.is_some();
+                let reason = note.clone().filter(|n| !n.trim().eq_ignore_ascii_case("blocked")).unwrap_or_default();
+                view! {
+                    <div class="rounded-xl bg-surface-2 px-4 py-3">
+                        <div class="flex items-center gap-2">
+                            {on.then(|| view! { <Svg html=BLOCKED_ICON.to_string() /> })}
+                            <p id="blocked-label" class="flex-1 text-sm leading-[1.5] font-medium">"Blocked"</p>
+                            <button type="button" role="switch" aria-checked=on.to_string() aria-labelledby="blocked-label" disabled=read_only
+                                on:click=move |_| save(json!({ "statusNote": if on { Value::Null } else { Value::String("Blocked".into()) } }))
+                                class=if on { "relative h-6 w-11 shrink-0 rounded-full bg-brand" } else { "relative h-6 w-11 shrink-0 rounded-full bg-track" }>
+                                <span class=if on { "absolute top-0.5 size-5 rounded-full bg-white left-[22px]" } else { "absolute top-0.5 size-5 rounded-full bg-white left-0.5" } aria-hidden="true"></span>
+                            </button>
+                        </div>
+                        {on.then(|| view! {
+                            <label for="blocked-reason" class="label mt-3">"What’s blocking it?"</label>
+                            <input id="blocked-reason" class="input" readonly=read_only value=reason.clone() maxlength="500" placeholder="e.g. Waiting for the client to send UPCs"
+                                on:blur=move |e| { let v = event_target_value(&e).trim().to_string(); if v != reason { save(json!({ "statusNote": if v.is_empty() { "Blocked".to_string() } else { v } })) } } />
+                            <p class="mt-1.5 text-xs leading-[1.5] text-faint">"Shown on the card and on Overview."</p>
+                        })}
+                    </div>
+                }
+            }
+
             {d.with_value(|d| d.shared_with.clone()).map(|org| {
                 let hidden = d.with_value(|d| d.client_hidden);
                 view! {
-                    <div class="flex items-center gap-3 rounded-lg border border-hover bg-surface-2 px-4 py-3">
+                    <div class="flex items-center gap-3 rounded-xl bg-surface-2 px-4 py-3">
                         <div class="flex-1 min-w-0">
                             <p id="hide-client-label" class="text-sm leading-[1.5] font-medium">"Hide from client"</p>
                             <p class="text-xs leading-[1.5] text-muted">{if hidden { format!("{org} can’t see this task or any of its comments.") } else { format!("{org} can see this task and the comments marked visible to them.") }}</p>
@@ -530,7 +604,6 @@ where
                             [
                                 d.estimate_minutes.filter(|m| *m > 0).map(|m| format!("Estimate {}", est_label(m))).unwrap_or("No estimate".into()),
                                 if labels.is_empty() { "no labels".into() } else { labels },
-                                if d.status_note.is_some() { "blocked".into() } else { "no blocker".into() },
                             ].join(" · ")
                         })}</span>
                     </Show>
@@ -571,17 +644,6 @@ where
                                 }
                             }
                         </FieldBox>
-                        <div class="col-span-2">
-                            <FieldBox label="Blocker (shown on Overview; marks the task Delayed)">
-                                {
-                                    let cur = d.with_value(|d| d.status_note.clone().unwrap_or_default());
-                                    view! {
-                                        <input class="input" readonly=read_only value=cur.clone() placeholder="e.g. Waiting for the client to send UPCs" maxlength="500"
-                                            on:blur=move |e| { let v = event_target_value(&e); if v != cur { let t = v.trim().to_string(); save(json!({ "statusNote": if t.is_empty() { Value::Null } else { Value::String(t) } })) } } />
-                                    }
-                                }
-                            </FieldBox>
-                        </div>
                     </div>
                 </Show>
             </div>
@@ -820,7 +882,7 @@ where
                 upload(files);
             }>
             <div class="px-6 pt-6">
-                <div class="flex gap-4 border-b border-line" role="tablist" aria-label="Task panel">
+                <div class="flex gap-4" role="tablist" aria-label="Task panel">
                     {tabs.into_iter().map(|(k, label, n)| view! {
                         <button role="tab" id=format!("tp-{k}") aria-selected=move || (tab.get() == k).to_string() aria-controls=format!("tp-{k}-panel") on:click=move |_| tab.set(k)
                             class=move || if tab.get() == k { "relative h-11 flex items-center gap-1.5 pb-2.5 text-xs leading-[1.3] font-medium text-fg" } else { "relative h-11 flex items-center gap-1.5 pb-2.5 text-xs leading-[1.3] font-medium text-muted hover:text-fg" }>

@@ -48,6 +48,10 @@
   --color-warning: #ffb547; /* omx status/warning-fg · tangerine */
   /* Selected cards / rows: brand-subtle fill + this muted outline. Electric Blue (focus) is for keyboard focus only. */
   --color-selected: #35557a; /* omx border/selected */
+  --color-card: #303030; /* bg/card · board cards on a #1b1b1b lane (Board redesign) */
+  --color-card-hover: #383838; /* bg/card-hover */
+  --color-card-selected: #22385a; /* bg/card-selected · open card, running timer pill */
+  --color-well: #222222; /* bg/chip-well · chips on cards */
   /* Default avatars (no photo): light grey disc with ink initials */
   --color-avatar: #cccccc;
 

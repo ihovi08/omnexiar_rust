@@ -155,10 +155,10 @@ async fn task_options(state: &Shared, me: &Me) -> Result<Vec<Value>, ApiError> {
     )).bind(&me.id).bind(me.privileged()).fetch_all(&state.db).await?;
     let recent: Vec<TaskOpt> = sqlx::query_as(&format!(
         r#"{OPT_SELECT} join (select "taskId", max("startedAt") as last from "TimeEntry" where "userId" = $1 and "taskId" is not null group by "taskId") r on r."taskId" = t.id
-           where t."archivedAt" is null and b."archivedAt" is null and {VISIBLE} order by r.last desc limit 80"#
+           where t."archivedAt" is null and (t."assigneeId" = $1 or t."assigneeId" is null) and b."archivedAt" is null and {VISIBLE} order by r.last desc limit 80"#
     )).bind(&me.id).bind(me.privileged()).fetch_all(&state.db).await?;
     let rest: Vec<TaskOpt> = sqlx::query_as(&format!(
-        r#"{OPT_SELECT} where t."archivedAt" is null and {OPEN} and b."archivedAt" is null and {VISIBLE} order by t."updatedAt" desc limit 250"#
+        r#"{OPT_SELECT} where t."archivedAt" is null and t."assigneeId" is null and {OPEN} and b."archivedAt" is null and {VISIBLE} order by t."updatedAt" desc limit 250"#
     )).bind(&me.id).bind(me.privileged()).fetch_all(&state.db).await?;
     let mut seen = std::collections::HashSet::new();
     let mut out = vec![];

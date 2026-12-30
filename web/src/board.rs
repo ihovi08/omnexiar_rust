@@ -1,12 +1,11 @@
 //! A project's page: its boards as pills, and the open board's Kanban columns (src/components/boards/BoardView.tsx,
 //! BoardBar.tsx). Opening a project opens its first board; tasks live on boards, never on the project itself.
-use wasm_bindgen::JsCast;
 use crate::projects::{ColorPicker, Modal, BOARD_COLORS};
 use crate::task::{self, TaskActions, TaskDrawer};
 use crate::fill;
 use crate::ui::{self, toasts, Svg};
 use chrono::TimeZone;
-use crate::{api, icons, Avatar, Icon, Me};
+use crate::{api, icons, Icon, Me};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
@@ -59,7 +58,9 @@ struct ViewState {
 mod timeline;
 mod settings;
 mod menu;
+mod card;
 use menu::BoardMenu;
+use card::{Card, CardCtx};
 
 /// Sets or clears one query parameter without a navigation, keeping the others (view, task).
 fn replace_query(key: &str, val: Option<&str>) {
@@ -85,6 +86,9 @@ fn replace_query(key: &str, val: Option<&str>) {
 /// Opens a task's drawer (cards, archived list).
 #[derive(Clone, Copy)]
 struct OpenTask(Callback<String>);
+/// The task open in the modal (its card shows as selected).
+#[derive(Clone, Copy)]
+struct OpenId(RwSignal<Option<String>>);
 /// The column whose quick-add form is open.
 #[derive(Clone, Copy)]
 struct AddingIn(RwSignal<Option<String>>);
@@ -169,6 +173,16 @@ struct Task {
     start_date: Option<String>,
     #[serde(default)]
     created_at: Option<String>,
+    #[serde(default)]
+    column_id: String,
+    #[serde(default)]
+    assignee_id: Option<String>,
+    #[serde(default)]
+    status_note: Option<String>,
+    #[serde(default)]
+    checklist_total: i64,
+    #[serde(default)]
+    checklist_done: i64,
 }
 #[derive(Clone, Deserialize)]
 struct Milestone {
@@ -201,15 +215,6 @@ fn duration(sec: i64) -> String {
     let s = sec.max(0);
     let (h, m) = (s / 3600, (s % 3600) / 60);
     if h > 0 { format!("{h}h {m:02}m") } else { format!("{m}m") }
-}
-
-fn priority(p: &str) -> (&'static str, &'static str) {
-    match p {
-        "LOW" => ("Low", "rounded-full px-2 py-0.5 text-xs leading-[1.3] font-medium bg-new-bg text-muted"),
-        "HIGH" => ("High", "rounded-full px-2 py-0.5 text-xs leading-[1.3] font-medium bg-warning-bg text-warning"),
-        "URGENT" => ("Urgent", "rounded-full px-2 py-0.5 text-xs leading-[1.3] font-medium bg-delayed-bg text-delayed"),
-        _ => ("Medium", "rounded-full px-2 py-0.5 text-xs leading-[1.3] font-medium bg-progress-bg text-progress"),
-    }
 }
 
 /// The 28px progress ring on each board pill.
@@ -278,6 +283,7 @@ pub fn BoardPage() -> impl IntoView {
         weeks: RwSignal::new(use_query_map().with_untracked(|q| q.get("zoom")).as_deref() == Some("weeks")),
     };
     provide_context(OpenTask(Callback::new(move |t| set_open(Some(t)))));
+    provide_context(OpenId(open));
     let t = toasts();
     let post = move |path: String| async move { api::post::<serde_json::Value, _>(&path, &json!({})).await };
     let actions = TaskActions {
@@ -454,34 +460,44 @@ fn ProjectView(page: Page, refresh: Callback<()>, state: ViewState) -> impl Into
     let project_id = project.id.clone();
     let menu_id = if active.is_empty() { project_id.clone() } else { active.clone() };
     let settings_open = expect_context::<SettingsOpen>().0;
+    // "New task", C and the command palette work in every view: Table and Timeline switch to Board, whose first
+    // column then opens its quick add.
+    let quick = window_event_listener_untyped("fd:quick-add", move |_| {
+        if can_edit && current.get_untracked() != View::Kanban {
+            current.set(View::Kanban);
+            replace_query("view", None);
+            set_timeout(|| { let _ = window().dispatch_event(&web_sys::Event::new("fd:quick-add").unwrap()); }, std::time::Duration::from_millis(30));
+        }
+    });
+    on_cleanup(move || quick.remove());
     view! {
         <div class="h-full flex flex-col">
-            <div class="shrink-0 px-4 md:px-8 pt-6 pb-4 flex flex-wrap items-start gap-3">
-                <div class="mr-auto min-w-0">
-                    <h1 class="text-2xl leading-[1.25] font-bold tracking-[-0.12px] truncate">{project.name.clone()}</h1>
-                </div>
-                <div class="relative">
-                    <span class="contents [&>svg]:size-4 [&>svg]:absolute [&>svg]:left-3 [&>svg]:top-1/2 [&>svg]:-translate-y-1/2 [&>svg]:text-subtle" inner_html=icons::FILTER></span>
-                    <input class=move || if current.get() == View::Timeline {
-                            "h-control rounded-full border border-hover bg-surface-2 pl-9 pr-3 text-sm placeholder:text-faint outline-none focus:border-focus focus:ring-2 focus:ring-focus/25 w-[160px]"
-                        } else {
-                            "h-control rounded-full border border-hover bg-surface-2 pl-9 pr-3 text-sm placeholder:text-faint outline-none focus:border-focus focus:ring-2 focus:ring-focus/25 w-[200px]"
-                        }
-                        placeholder="Filter tasks" aria-label="Filter tasks" prop:value=filter on:input=move |e| filter.set(event_target_value(&e)) />
-                </div>
-                <button aria-pressed=move || mine.get().to_string() class=move || if mine.get() { "btn-secondary btn-sm !bg-brand-subtle !border-brand" } else { "btn-secondary btn-sm" }
-                    on:click=move |_| mine.update(|m| *m = !*m)>"My tasks"</button>
-                <Show when=move || current.get() == View::Timeline>
-                    <div class="seg" role="radiogroup" aria-label="Zoom">{zoom_btn(false, "days")}{zoom_btn(true, "weeks")}</div>
-                </Show>
+            <div class="shrink-0 px-4 md:px-8 pt-6 pb-4 flex flex-wrap items-center gap-3">
+                <h1 class="text-2xl leading-[1.25] font-bold tracking-[-0.12px] truncate min-w-0">{project.name.clone()}</h1>
                 <nav aria-label="Board view" class="seg">
                     {seg(View::Kanban, "Board", icons::SEG_BOARD)}
                     {seg(View::Table, "Table", icons::SEG_TABLE)}
                     {seg(View::Timeline, "Timeline", icons::SEG_TIMELINE)}
                 </nav>
-                <A href=format!("/boards/{project_id}/finances") attr:class="btn-secondary btn-sm"><Icon svg=icons::FINANCES />"Finances"</A>
-                <button type="button" aria-label="Project settings" class="btn-secondary btn-sm" on:click=move |_| settings_open.set(true)><Icon svg=icons::SETTINGS />"Project settings"</button>
-                <BoardMenu board_id=menu_id />
+                <Show when=move || current.get() == View::Timeline>
+                    <div class="seg" role="radiogroup" aria-label="Zoom">{zoom_btn(false, "days")}{zoom_btn(true, "weeks")}</div>
+                </Show>
+                <div class="ml-auto flex flex-wrap items-center gap-3">
+                    <div class="relative">
+                        <span class="contents [&>svg]:size-4 [&>svg]:absolute [&>svg]:left-3 [&>svg]:top-1/2 [&>svg]:-translate-y-1/2 [&>svg]:text-subtle" inner_html=icons::FILTER></span>
+                        <input class="h-control rounded-full bg-surface-2 pl-9 pr-3 text-sm placeholder:text-faint outline-none focus:ring-2 focus:ring-brand-text w-[200px]"
+                            placeholder="Filter tasks" aria-label="Filter tasks" prop:value=filter on:input=move |e| filter.set(event_target_value(&e)) />
+                    </div>
+                    <button aria-pressed=move || mine.get().to_string() class=move || if mine.get() { "btn-secondary btn-sm !bg-brand-subtle !text-brand-text" } else { "btn-secondary btn-sm" }
+                        on:click=move |_| mine.update(|m| *m = !*m)>"My tasks"</button>
+                    {(can_edit && board.is_some()).then(|| view! {
+                        <button type="button" class="btn-primary btn-sm" aria-keyshortcuts="c"
+                            on:click=move |_| { let _ = window().dispatch_event(&web_sys::Event::new("fd:quick-add").unwrap()); }>
+                            <Svg html=ui::lucide(ui::lucide::PLUS, "size-4") />"New task"
+                        </button>
+                    })}
+                    <BoardMenu board_id=menu_id finances=format!("/boards/{project_id}/finances") settings=Callback::new(move |_| settings_open.set(true)) />
+                </div>
             </div>
             <div class="shrink-0 flex flex-col px-4 md:px-8 -mb-2">
                 <div class="relative min-w-0 -mx-4 md:-mx-8">
@@ -579,6 +595,7 @@ fn Kanban(
     });
     on_cleanup(move || quick.remove());
     let archived = board.archived.clone();
+    let board_cols = board.columns.len();
     let shows = move |t: &Task| {
         let f = filter.get().trim().to_lowercase();
         let my_name = me.and_then(|m| m.get()).map(|m| m.name);
@@ -612,6 +629,36 @@ fn Kanban(
             refresh.run(());
         });
     };
+    // The menu's Move to / Move to top / Move to bottom: works out the position from what's on screen now.
+    let col_list: Vec<(String, String)> = board.columns.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+    let last_col = StoredValue::new(col_list.last().map(|c| c.1.clone()).unwrap_or_default());
+    let t = toasts();
+    let all_cols = StoredValue::new(col_list.clone());
+    let place = Callback::new(move |(task, col, top): (String, String, bool)| {
+        let where_now = moved.with_untracked(|m| m.iter().find(|(t, _)| t.id == task).map(|(t, c)| (t.clone(), c.clone())))
+            .or_else(|| all_tasks.with_value(|a| a.iter().find(|t| t.id == task).map(|t| (t.clone(), t.column_id.clone()))));
+        let Some((cur, from)) = where_now else { return };
+        let positions: Vec<f64> = moved.with_untracked(|m| {
+            let mut v: Vec<f64> = all_tasks.with_value(|a| a.iter()
+                .filter(|t| t.column_id == col && t.id != task && !m.iter().any(|(x, _)| x.id == t.id)).map(|t| t.position).collect());
+            v.extend(m.iter().filter(|(t, c)| *c == col && t.id != task).map(|(t, _)| t.position));
+            v
+        });
+        let pos = if top {
+            positions.iter().cloned().fold(f64::INFINITY, f64::min).min(cur.position + 1000.0) - 1000.0
+        } else {
+            positions.iter().cloned().fold(f64::NEG_INFINITY, f64::max).max(0.0) + 1000.0
+        };
+        let pos = if pos.is_finite() { pos } else { 1000.0 };
+        let name = all_cols.with_value(|c| c.iter().find(|c| c.0 == col).map(|c| c.1.clone()).unwrap_or_default());
+        let (old_pos, title) = (cur.position, cur.title.clone());
+        move_task(task.clone(), col.clone(), pos);
+        let msg = if from == col { if top { format!("Moved “{title}” to the top") } else { format!("Moved “{title}” to the bottom") } } else { format!("Moved “{title}” to {name}") };
+        t.action(msg, "Undo", false, move || move_task(task.clone(), from.clone(), old_pos));
+    });
+    provide_context(CardCtx { columns: StoredValue::new(col_list), place, refresh });
+    let adding_col = RwSignal::new(false);
+    let col_error = RwSignal::new(None::<String>);
     let add_column = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let name = new_column.get_untracked();
@@ -621,12 +668,17 @@ fn Kanban(
         }
         spawn_local(async move {
             match api::post::<Value, _>(&format!("/api/boards/{board_id}/columns"), &json!({ "name": name })).await {
-                Ok(_) => {
+                Ok(v) => {
                     new_column.set(String::new());
+                    col_error.try_set(None);
                     error.try_set(None);
+                    match v["before"].as_str() {
+                        Some(b) => t.success(format!("Added “{}” before “{b}”", name.trim())),
+                        None => t.success(format!("Added “{}”", name.trim())),
+                    }
                 }
                 Err(e) if e.signed_out() => {}
-                Err(e) => { error.try_set(Some(e.error)); }
+                Err(e) => { col_error.try_set(Some(if e.error.is_empty() { "Couldn't add the column".into() } else { e.error })); }
             }
             refresh.run(());
         });
@@ -637,16 +689,40 @@ fn Kanban(
                 {board.columns.into_iter().map(|c| view! {
                     <ColumnView column=c can_edit=can_edit shows=shows dragging=dragging moved=moved move_task=move_task refresh=refresh error=error />
                 }).collect_view()}
-                <section aria-labelledby="col-archived" class="w-[85vw] sm:w-[272px] snap-start shrink-0 rounded-xl bg-surface flex flex-col gap-2 pt-3 pb-2 px-2 max-h-[calc(100dvh-14rem)] transition-[box-shadow,background-color]">
-                    <div class="flex items-center gap-2 px-1">
+                {can_edit.then(|| view! {
+                    {move || if adding_col.get() {
+                        view! {
+                            <form class="w-[85vw] sm:w-[272px] shrink-0 rounded-xl bg-surface p-2" on:submit=add_column.clone()>
+                                <input class="input" autofocus placeholder="Column name" aria-label="New column name"
+                                    aria-invalid=move || col_error.get().is_some().then_some("true")
+                                    prop:value=new_column on:input=move |e| { new_column.set(event_target_value(&e)); col_error.set(None); }
+                                    on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Escape" { adding_col.set(false); new_column.set(String::new()); col_error.set(None); }
+                                    on:blur=move |_| if new_column.get_untracked().trim().is_empty() { adding_col.set(false); col_error.set(None); } />
+                                {move || match col_error.get() {
+                                    Some(e) => view! { <p role="alert" class="mt-1.5 text-[13px] text-fg flex items-center gap-1.5"><span class="contents [&>svg]:size-3.5 [&>svg]:text-delayed" inner_html=ui::lucide(ui::lucide::INFO, "size-3.5")></span>{e}</p> }.into_any(),
+                                    None => view! { <p class="mt-1.5 text-[13px] text-faint">{if last_col.get_value().is_empty() || board_cols < 2 { "Adds a column".to_string() } else { format!("Goes before {}", last_col.get_value()) }}</p> }.into_any(),
+                                }}
+                            </form>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <button type="button" on:click=move |_| adding_col.set(true)
+                                class="w-[85vw] sm:w-[272px] shrink-0 h-10 rounded-xl flex items-center gap-2 px-3 text-[13px] font-medium text-muted hover:bg-surface hover:text-fg">
+                                <Svg html=ui::lucide(ui::lucide::PLUS, "size-4 text-subtle") />"New column"
+                            </button>
+                        }.into_any()
+                    }}
+                })}
+                <section aria-labelledby="col-archived" class="w-[85vw] sm:w-[272px] snap-start shrink-0 rounded-xl bg-ink-2 flex flex-col gap-2 pt-3 pb-2 px-2 max-h-[calc(100dvh-14rem)]">
+                    <div class="flex items-center gap-2 px-1 h-6">
                         <span class="contents [&>svg]:size-3.5 [&>svg]:text-subtle [&>svg]:shrink-0" inner_html=icons::ARCHIVE></span>
-                        <h2 id="col-archived" class="font-semibold text-sm leading-[1.5] flex-1 min-w-0 truncate">"Archived"</h2>
-                        <span class="text-xs leading-[1.5] text-muted tabular-nums rounded-full bg-hover px-1.5" title=format!("{} archived tasks", archived.len())>{archived.len()}</span>
+                        <h2 id="col-archived" class="font-semibold text-[13px] leading-[1.5] text-muted flex-1 min-w-0 truncate">"Archived"</h2>
+                        <span class="text-[13px] leading-[1.5] text-faint tabular-nums" title=format!("{} archived tasks", archived.len())>{archived.len()}</span>
                     </div>
-                    <p class="px-1 text-xs leading-[1.5] text-faint">"Hidden from the board."</p>
-                    <ul class="flex-1 overflow-y-auto space-y-1.5 min-h-12" aria-label="Archived tasks">
+                    <p class="px-1 text-[13px] leading-[1.5] text-faint">"Kept with their logged time. Open one to restore it."</p>
+                    <ul class="flex-1 overflow-y-auto space-y-1.5" aria-label="Archived tasks">
                         {if archived.is_empty() {
-                            view! { <li class="rounded border border-dashed border-line px-4 py-6 text-center text-sm leading-[1.5] text-muted list-none">"No archived tasks"</li> }.into_any()
+                            view! { <li class="px-1 py-2 text-[13px] leading-[1.5] text-faint list-none">"No archived tasks"</li> }.into_any()
                         } else {
                             let open = use_context::<OpenTask>();
                             archived.into_iter().map(|a| {
@@ -656,21 +732,13 @@ fn Kanban(
                                     <li class="list-none" data-id=a.id>
                                         <button type="button" aria-label=label
                                             on:click=move |_| if let Some(o) = open { o.0.run(id.clone()) }
-                                            class="w-full text-left rounded bg-surface-2 border border-line px-3 py-2 text-sm leading-[1.5] text-muted truncate hover:border-line-strong">{a.title}</button>
+                                            class="w-full h-10 text-left rounded-lg bg-surface-2 px-3 text-[13px] leading-[1.5] text-muted truncate hover:bg-hover">{a.title}</button>
                                     </li>
                                 }
                             }).collect_view().into_any()
                         }}
                     </ul>
                 </section>
-                {can_edit.then(|| view! {
-                    <form class="w-64 shrink-0" on:submit=add_column.clone()>
-                        <div class="flex gap-2">
-                            <input class="h-control w-full rounded-full border border-line bg-surface px-4 text-sm placeholder:text-faint outline-none focus:border-focus"
-                                placeholder="+ Add column" aria-label="Add column" prop:value=new_column on:input=move |e| new_column.set(event_target_value(&e)) />
-                        </div>
-                    </form>
-                })}
             </div>
         </div>
     }
@@ -789,15 +857,15 @@ where
     view! {
         <section aria-labelledby=labelled_by
             class=move || if over.get() {
-                "w-[85vw] sm:w-[272px] snap-start shrink-0 rounded-xl bg-surface flex flex-col gap-2 pt-3 pb-2 px-2 max-h-[calc(100dvh-14rem)] ring-2 ring-focus"
+                "w-[85vw] sm:w-[272px] snap-start shrink-0 rounded-xl bg-surface-2 flex flex-col gap-2 pt-2 pb-2 px-2 max-h-[calc(100dvh-14rem)]"
             } else {
-                "w-[85vw] sm:w-[272px] snap-start shrink-0 rounded-xl bg-surface flex flex-col gap-2 pt-3 pb-2 px-2 max-h-[calc(100dvh-14rem)]"
+                "w-[85vw] sm:w-[272px] snap-start shrink-0 rounded-xl bg-surface flex flex-col gap-2 pt-2 pb-2 px-2 max-h-[calc(100dvh-14rem)]"
             }
             on:dragover=move |ev: web_sys::DragEvent| if can_edit { ev.prevent_default(); over.set(true); }
             on:dragleave=move |_| over.set(false)
             on:drop=on_drop>
-            <div class="flex items-center gap-2 px-1">
-                <span class="size-2.5 rounded-full shrink-0" style:background=color></span>
+            <div class="shrink-0 flex items-center gap-2 px-1 h-8">
+                <span class="size-2 rounded-full shrink-0" style:background=color></span>
                 {
                     let (name1, name2) = (name.clone(), name.clone());
                     move || if renaming.get() {
@@ -813,10 +881,15 @@ where
                                 class="font-semibold text-sm leading-[1.5] bg-surface-2 outline-none flex-1 min-w-0 h-11 -my-[11.5px] rounded px-1 -mx-1 focus:ring-2 focus:ring-focus/40" />
                         }.into_any()
                     } else {
-                        view! { <h2 id=heading.clone() class="font-semibold text-sm leading-[1.5] flex-1 min-w-0 truncate" title=name2.clone()>{name2.clone()}</h2> }.into_any()
+                        view! { <h2 id=heading.clone() class="font-semibold text-[13px] leading-[1.5] flex-1 min-w-0 truncate" title=name2.clone()>{name2.clone()}</h2> }.into_any()
                     }
                 }
-                <span class="text-xs leading-[1.5] text-muted tabular-nums rounded-full bg-hover px-1.5" title=move || format!("{} tasks", count())>{count}</span>
+                <span class="text-[13px] leading-[1.5] text-faint tabular-nums" title=move || format!("{} tasks", count())>{count}</span>
+                {(logged_sec >= 60).then(|| view! {
+                    <span class="inline-flex items-center gap-1 text-[13px] leading-[1.5] text-faint tabular-nums" title=format!("{} logged", duration(logged_sec))>
+                        <Svg html=ui::fill(fill::CLOCK, "size-3.5 text-subtle") />{hours_compact(logged_sec)}
+                    </span>
+                })}
                 {can_edit.then(|| view! {
                     <div class="relative">
                         <button class="size-11 -m-[15px] grid place-items-center rounded-full text-subtle hover:text-fg" aria-label=format!("Column {name} actions")
@@ -825,7 +898,7 @@ where
                         </button>
                         <Show when=move || menu_open.get()>
                             <div role="menu" aria-label=format!("Column {}", col_name.get_value())
-                                class="absolute right-0 top-full mt-[-4px] z-20 w-[180px] rounded-xl border border-line-strong bg-surface-2 p-1.5 shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45)]">
+                                class="absolute right-0 top-full mt-[-4px] z-20 w-[180px] rounded-xl bg-surface-2 p-1.5 shadow-[0_12px_32px_-4px_rgba(0,0,0,0.55)]">
                                 <button role="menuitem" autofocus class="w-full flex items-center gap-2.5 px-2.5 min-h-11 rounded text-left text-xs leading-[1.5] hover:bg-line focus-visible:bg-line text-fg"
                                     on:click=move |_| { menu_open.set(false); renaming.set(true); }>"Rename column"</button>
                                 <button role="menuitem" class="w-full flex items-center gap-2.5 px-2.5 min-h-11 rounded text-left text-xs leading-[1.5] hover:bg-line focus-visible:bg-line text-delayed"
@@ -841,17 +914,16 @@ where
                 <ui::Confirm title=format!("Delete “{}”?", col_name.get_value()) body="The empty column is removed from the board." confirm_label="Delete column" danger=true
                     on_confirm=confirm_delete on_cancel=Callback::new(move |_| confirming.set(false)) />
             </Show>
-            <p class="px-1 text-xs leading-[1.5] text-faint">{if logged_sec >= 60 { format!("{} logged", hours_compact(logged_sec)) } else { "Nothing logged".into() }}</p>
-            <div data-keep-scroll=format!("col-{}", col_id.get_value()) class="flex-1 overflow-y-auto space-y-2 min-h-12">
+            <ul role="list" aria-labelledby=format!("col-{}", col_id.get_value()) data-keep-scroll=format!("col-{}", col_id.get_value()) class="flex-1 overflow-y-auto space-y-2 min-h-12">
                 {move || {
                     let all = list();
                     let visible: Vec<Task> = all.iter().filter(|x| shows(x)).cloned().collect();
                     if visible.is_empty() {
+                        let hidden = all.len();
                         view! {
-                            <div class="flex flex-col items-center gap-1 rounded border border-dashed border-line bg-white/[0.03] px-4 py-6 text-center leading-[1.5]">
-                                <p class="text-sm text-muted">{format!("No tasks in {name}")}</p>
-                                {can_edit.then(|| view! { <p class="text-xs text-faint">"Drag a card here or add one."</p> })}
-                            </div>
+                            <li class="list-none px-2 py-4 text-center text-[13px] leading-[1.5] text-faint">
+                                {if hidden > 0 { format!("No matching tasks · {hidden} hidden") } else { "No tasks yet".to_string() }}
+                            </li>
                         }.into_any()
                     } else {
                         visible.into_iter().map(|t| {
@@ -862,7 +934,7 @@ where
                         }).collect_view().into_any()
                     }
                 }}
-            </div>
+            </ul>
             {can_edit.then(|| view! {
                 <div>
                     {move || if adding.get() {
@@ -895,66 +967,14 @@ where
                     } else {
                         view! {
                             <button on:click=move |_| set_adding(true)
-                                class="w-full flex items-center gap-2 text-sm leading-[1.5] text-muted hover:text-fg hover:bg-surface-2 rounded-lg px-2 h-11">
-                                <Svg html=ui::fill(fill::PLUS_CIRCLE, "size-4 text-subtle") />"Add task"
+                                class="w-full flex items-center gap-2 text-[13px] leading-[1.5] text-muted hover:text-fg hover:bg-surface-2 rounded-lg px-2 h-10">
+                                <Svg html=ui::fill(fill::PLUS_CIRCLE, "size-4 text-subtle") />"New task"
                             </button>
                         }.into_any()
                     }}
                 </div>
             })}
         </section>
-    }
-}
-
-#[component]
-fn Card<M>(task: Task, can_edit: bool, dragging: RwSignal<Option<String>>, column: String, before: f64, move_task: M) -> impl IntoView
-where
-    M: Fn(String, String, f64) + Copy + Send + Sync + 'static,
-{
-    let (label, chip) = priority(&task.priority);
-    let open = use_context::<OpenTask>();
-    let open_id = task.id.clone();
-    let id = task.id.clone();
-    let drag_id = task.id.clone();
-    let on_drop = move |ev: web_sys::DragEvent| {
-        ev.prevent_default();
-        ev.stop_propagation();
-        if let Some(t) = dragging.get_untracked().filter(|t| *t != id) {
-            dragging.set(None);
-            crate::flip::dropped_at(&t, ev.client_x(), ev.client_y());
-            move_task(t, column.clone(), before);
-        }
-    };
-    view! {
-        <div data-flip=task.id.clone() draggable=can_edit.then_some("true")
-            on:dragstart=move |ev: web_sys::DragEvent| {
-                if let Some(dt) = ev.data_transfer() { let _ = dt.set_data("text/plain", &drag_id); }
-                if let Some(el) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { crate::flip::grab(&el, ev.client_x(), ev.client_y()); }
-                dragging.set(Some(drag_id.clone()));
-            }
-            on:dragend=move |_| dragging.set(None)
-            on:dragover=move |ev: web_sys::DragEvent| if can_edit { ev.prevent_default(); }
-            on:drop=on_drop>
-            <div role="button" tabindex="0" aria-label=format!("Open task {}", task.title)
-                on:click={ let id = open_id.clone(); move |_| if let Some(o) = open { o.0.run(id.clone()) } }
-                on:keydown={ let id = open_id.clone(); move |e: leptos::ev::KeyboardEvent| if e.key() == "Enter" || e.key() == " " { e.prevent_default(); if let Some(o) = open { o.0.run(id.clone()) } } }
-                class="group/card rounded bg-surface-2 p-3 flex flex-col gap-2 cursor-pointer select-none transition-colors border border-line hover:border-line-strong">
-                <p class="text-sm leading-[1.5] font-semibold text-fg">{task.title.clone()}</p>
-                <div class="flex items-center gap-1 text-xs leading-[1.5] text-muted whitespace-nowrap">
-                    <span class=chip>{label}</span>
-                    <span class="flex items-center gap-[3px]"><Icon svg=icons::COMMENT />{task.comments}</span>
-                    <span class="ml-auto flex items-center gap-1">
-                        {(task.logged_sec > 0).then(|| view! {
-                            <span class="flex items-center gap-[3px]">
-                                <Icon svg=icons::CLOCK />
-                                <span title=format!("{} logged", duration(task.logged_sec))>{hours_compact(task.logged_sec)}</span>
-                            </span>
-                        })}
-                        {task.assignee.clone().map(|a| view! { <Avatar name=a size=24 photo=task.assignee_photo.clone() /> })}
-                    </span>
-                </div>
-            </div>
-        </div>
     }
 }
 
@@ -974,7 +994,7 @@ fn due_cell(iso: Option<String>, done: bool) -> AnyView {
     view! {
         <span class="flex items-center gap-1.5" title=title>
             {if today { "Today".to_string() } else { ui::d_mmm(&iso) }}
-            {overdue.then(|| view! { <span class="tag-delayed">"Delayed"</span> })}
+            {overdue.then(|| view! { <span class="tag-delayed">"Overdue"</span> })}
         </span>
     }
     .into_any()

@@ -905,6 +905,27 @@ pub async fn react(State(state): State<Shared>, me: Me, Path(id): Path<String>, 
 pub async fn start_timer(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
     let b = task_board(&state, &id).await?;
     assert_view(&state, &me, &b).await?;
+    // Only the person the task is assigned to tracks time on it.
+    let (assignee,): (Option<String>,) = sqlx::query_as(r#"select "assigneeId" from "Task" where id = $1"#)
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
+    match assignee {
+        Some(a) if a == me.id => {}
+        Some(_) => return Err(ApiError::forbidden("Only the person this task is assigned to can track time on it")),
+        // Unassigned: starting its timer makes it yours, if you can edit the board.
+        None => {
+            if assert_edit(&state, &me, &b).await.is_err() {
+                return Err(ApiError::forbidden("Assign this task to yourself to track time on it"));
+            }
+            sqlx::query(r#"update "Task" set "assigneeId" = $1, "updatedAt" = $2 where id = $3 and "assigneeId" is null"#)
+                .bind(&me.id)
+                .bind(util::now())
+                .bind(&id)
+                .execute(&state.db)
+                .await?;
+        }
+    }
     shared::assert_week_editable(&state.db, &me.id, util::now(), None).await?;
     shared::stop_running(&state.db, &me.id, None).await?;
     let rules = shared::time_rules(&state.db).await;

@@ -197,11 +197,15 @@ pub struct TaskCard {
     status_note: Option<String>,
     estimate_minutes: Option<i32>,
     created_at: NaiveDateTime,
+    checklist_total: i64,
+    checklist_done: i64,
 }
 
 const TASK_SELECT: &str = r#"select t.id, t."columnId" as column_id, t.title, t.priority, t.position, u.name as assignee, t."assigneeId" as assignee_id, t."dueDate" as due_date,
     t."startDate" as start_date, t.labels, t."statusNote" as status_note, t."estimateMinutes" as estimate_minutes, t."createdAt" as created_at,
     (select count(*) from "Comment" c where c."taskId" = t.id) as comments,
+    (select count(*) from "ChecklistItem" k where k."taskId" = t.id) as checklist_total,
+    (select count(*) from "ChecklistItem" k where k."taskId" = t.id and k.done) as checklist_done,
     coalesce((select sum(e."durationSec") from "TimeEntry" e where e."taskId" = t.id), 0)::bigint as logged_sec
     from "Task" t left join "User" u on u.id = t."assigneeId""#;
 
@@ -477,7 +481,7 @@ pub async fn create_task(State(state): State<Shared>, me: Me, Path(column_id): P
     .bind(&column_id)
     .bind(&title)
     .bind(max.unwrap_or(0.0) + 1000.0)
-    .bind(q.priority.unwrap_or("MEDIUM"))
+    .bind(q.priority.unwrap_or("LOW"))
     .bind(&me.id)
     .bind(now)
     .bind(q.assignee.as_ref().map(|a| a.0.clone()))
@@ -592,19 +596,31 @@ pub async fn create_column(State(state): State<Shared>, me: Me, Path(board_id): 
     if name.is_empty() {
         return Err(ApiError::bad("Give the column a name"));
     }
-    let (max,): (Option<i32>,) = sqlx::query_as(r#"select max(position) from "Column" where "boardId" = $1"#)
+    // The last column is Done: a new column goes just before it, so Done stays last (approvals, progress and
+    // overdue all read "last column = done"). A board with 0 or 1 columns appends.
+    let mut tx = state.db.begin().await?;
+    let cols: Vec<(String, String, i32)> = sqlx::query_as(r#"select id, name, position from "Column" where "boardId" = $1 order by position"#)
         .bind(&board_id)
-        .fetch_one(&state.db)
+        .fetch_all(&mut *tx)
         .await?;
     let id = util::new_id();
+    let (position, before) = match cols.last() {
+        Some((last_id, last_name, last_pos)) if cols.len() >= 2 => {
+            sqlx::query(r#"update "Column" set position = position + 1 where id = $1"#).bind(last_id).execute(&mut *tx).await?;
+            (*last_pos, Some(last_name.clone()))
+        }
+        Some((_, _, last_pos)) => (last_pos + 1, None),
+        None => (0, None),
+    };
     sqlx::query(r#"insert into "Column" (id, "boardId", name, position) values ($1, $2, $3, $4)"#)
         .bind(&id)
         .bind(&board_id)
         .bind(&name)
-        .bind(max.unwrap_or(-1) + 1)
-        .execute(&state.db)
+        .bind(position)
+        .execute(&mut *tx)
         .await?;
-    Ok(Json(json!({ "id": id })))
+    tx.commit().await?;
+    Ok(Json(json!({ "id": id, "before": before })))
 }
 
 // ---------- Column menu ----------
