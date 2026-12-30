@@ -357,35 +357,18 @@ pub fn Prompt(
 }
 
 // ─── Loading ───────────────────────────────────────────────────────────────────────────────────────────────────────
-// While a screen or panel loads: the Omnexiar symbol breathing inside a turning ring (globals.css .omx-loader). It
-// fades in after a moment, so a quick load shows nothing at all. The Skel* names stay for the places that used
-// placeholder shapes (rows, cards, text, a page); each keeps roughly the height of what it stood for, so nothing jumps when the content lands.
-// Screen readers hear "Loading…" once.
+// While a screen or part of one loads there is nothing to see: the space it will take stays empty, so nothing jumps
+// when the content lands. Most screens never show it, because their data is loaded in the background (api.rs).
+// The Skel* names stay for the places that used placeholder shapes (rows, cards, text, a page); each keeps roughly
+// the height of what it stood for. Screen readers hear "Loading…" once.
 
-thread_local! {
-    // The loaders on screen, oldest first: only the oldest shows its symbol, so a screen loading several parts at
-    // once shows one loader, not one per part (the others keep their space).
-    static LOADERS: ArcRwSignal<Vec<u64>> = ArcRwSignal::new(Vec::new());
-    static NEXT_LOADER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// The Omnexiar loader, centred in a box of at least `min_h` (a CSS length). `size` is the symbol's size in pixels.
+/// An empty box of at least `min_h` (a CSS length) while something loads. `size` is kept for callers; unused.
 #[component]
 pub fn Loader(#[prop(default = 40)] size: u32, #[prop(into, default = "6rem".to_string())] min_h: String, #[prop(into, optional)] class: String) -> impl IntoView {
-    let id = NEXT_LOADER.with(|n| { n.set(n.get() + 1); n.get() });
-    let list = LOADERS.with(|l| l.clone());
-    list.update(|v| v.push(id));
-    let gone = list.clone();
-    on_cleanup(move || gone.update(|v| v.retain(|x| *x != id)));
-    let first = move || list.with(|v| v.first() == Some(&id));
+    let _ = size;
     view! {
-        <div role="status" aria-busy="true" class=format!("omx-loader-box {class}") style=format!("min-height:{min_h}")>
+        <div role="status" aria-busy="true" class=class style=format!("min-height:{min_h}")>
             <span class="sr-only">"Loading…"</span>
-            <Show when=first.clone()>
-                <span class="omx-loader" style=format!("--omx-loader:{size}px") aria-hidden="true">
-                    <img src="/brand/omnexiar-symbol.svg" alt="" width=size height=size />
-                </span>
-            </Show>
         </div>
     }
 }

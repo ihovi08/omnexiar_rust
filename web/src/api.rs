@@ -342,9 +342,48 @@ pub fn prefetch_screen(href: &str) {
     for p in screen_paths(href) { prefetch(p); }
 }
 
+/// The screens one step inside a menu item (its tabs and sub-pages), loaded after the main screens.
+fn inner_links(href: &str) -> &'static [&'static str] {
+    match href {
+        "/timesheet" => &["/timesheet?tab=calendar", "/timesheet?tab=sheet", "/timesheet?tab=timeoff", "/timesheet?tab=approvals",
+            "/timesheet?tab=team", "/timesheet?tab=planning", "/timesheet?tab=reports"],
+        "/finance" => &["/finance?tab=invoices"],
+        "/team" => &["/team/clients", "/team/subcontractors"],
+        _ => &[],
+    }
+}
+
 /// Loads the main screens' data in the background a moment after the app opens, so even the first visit to each
-/// shows at once (the screen still refreshes itself when opened).
+/// shows at once (the screen still refreshes itself when opened). Then, one at a time, the tabs and sub-pages inside
+/// them and the first Settings pages. A page this person may not open just answers with an error, which is not kept.
 pub fn warm_screens(hrefs: Vec<&'static str>) {
+    let mut inner: Vec<String> = hrefs.iter().flat_map(|h| inner_links(h).iter().map(|s| s.to_string())).collect();
+    inner.extend(["/settings", "/settings/notifications", "/settings/modules", "/settings/integrations", "/settings/api",
+        "/settings/roles", "/settings/approvals", "/settings/time-tracking", "/settings/setup", "/settings/invoicing",
+        "/settings/trading-names", "/settings/wise"].map(String::from));
+    let projects = hrefs.contains(&"/projects");
+    leptos::prelude::set_timeout(move || {
+        leptos::task::spawn_local(async move {
+            // The boards of the projects changed most recently.
+            if projects {
+                if let Some(Value::Array(list)) = kept("/api/projects") {
+                    let mut list: Vec<&Value> = list.iter().collect();
+                    list.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));
+                    for p in list.into_iter().take(6) {
+                        if let Some(id) = p["id"].as_str() { inner.insert(0, format!("/boards/{id}")); }
+                    }
+                }
+            }
+            for h in inner {
+                let h = h.as_str();
+                for p in link_paths(h) {
+                    if kept(&p).is_some() || !IN_FLIGHT.with(|f| f.borrow_mut().insert(p.clone())) { continue; }
+                    let _ = get_value(&p, true).await;
+                    IN_FLIGHT.with(|f| f.borrow_mut().remove(&p));
+                }
+            }
+        });
+    }, std::time::Duration::from_millis(4000));
     leptos::prelude::set_timeout(move || {
         for h in hrefs {
             for &p in screen_paths(h) {
