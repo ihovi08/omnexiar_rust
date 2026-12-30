@@ -38,7 +38,7 @@ pub fn sheet_btn(tone: &str) -> String {
 pub fn is_phone() -> bool { window().inner_width().ok().and_then(|w| w.as_f64()).map(|w| w < 768.0).unwrap_or(false) }
 
 /// is_phone() as a signal that follows window resizes.
-fn use_phone() -> Signal<bool> {
+pub(crate) fn use_phone() -> Signal<bool> {
     let s = RwSignal::new(is_phone());
     let h = window_event_listener(leptos::ev::resize, move |_| {
         let v = is_phone();
@@ -319,6 +319,7 @@ pub fn MobileTopBar() -> impl IntoView {
                         } else {
                             view! { <h1 class="flex-1 min-w-0 text-[17px] leading-[1.4] font-semibold truncate">{title_for(&path, client())}</h1> }.into_any()
                         }}
+                        {(!client()).then(|| view! { <crate::api_ask::AskPhoneButton /> })}
                         {(!client()).then(|| icon_button("Search".into(), r#"<img src="/brand/icons/search-fill.svg" alt="" aria-hidden="true" width="20" height="20" />"#.into(), false, || fire("fd:open-palette")))}
                         {move || {
                             let n = unread();

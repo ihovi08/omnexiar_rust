@@ -217,6 +217,7 @@ pub fn AskPanel() -> impl IntoView {
         });
     }
     let pill_ref = NodeRef::<html::Button>::new();
+    let phone = crate::mobile_shell::use_phone();
     move || {
         let a = avail.get()?;
         if !a.enabled {
@@ -238,12 +239,33 @@ pub fn AskPanel() -> impl IntoView {
                 <button node_ref=pill_ref title="Ask Omnexiar" aria-label="Ask Omnexiar" class=PILL on:click=move |_| open.set(true)>
                     <span class="contents" inner_html=icons::ASK></span><span class="hidden md:inline">"Ask"</span>
                 </button>
-                <Show when=move || open.get()>
+                // Phones open the panel from the phone top bar instead (AskPhoneButton).
+                <Show when=move || open.get() && !phone.get()>
                     <Drawer suggestions=suggestions.clone() open=open pill=pill_ref />
                 </Show>
             }
             .into_any(),
         )
+    }
+}
+
+/// The phone top bar's Ask button (mobile_shell.rs): the same panel, full screen.
+#[component]
+pub fn AskPhoneButton() -> impl IntoView {
+    let Store { avail, open, .. } = store();
+    let btn = NodeRef::<html::Button>::new();
+    move || {
+        let a = avail.get().filter(|a| a.enabled)?;
+        let suggestions = a.suggestions.clone();
+        Some(view! {
+            <button node_ref=btn type="button" aria-label="Ask Omnexiar" title="Ask Omnexiar"
+                class="group relative size-11 shrink-0 grid place-items-center text-brand-text" on:click=move |_| open.set(true)>
+                <span class="size-9 grid place-items-center rounded-full group-active:bg-surface-2 [&_svg]:size-5" inner_html=icons::ASK></span>
+            </button>
+            <Show when=move || open.get()>
+                <Drawer suggestions=suggestions.clone() open=open pill=btn />
+            </Show>
+        })
     }
 }
 
@@ -336,9 +358,9 @@ fn Drawer(suggestions: Vec<String>, open: RwSignal<bool>, pill: NodeRef<html::Bu
     view! {
         <aside role="dialog" aria-label="Ask Omnexiar" aria-modal="false"
             class=move || if wide.get() {
-                "fixed z-[90] inset-0 md:inset-auto md:top-[62px] md:right-3 md:bottom-3 md:w-[min(760px,calc(100vw-24px))] md:rounded-[28px] bg-surface shadow-[0_16px_40px_-8px_rgba(0,0,0,0.6)] flex flex-col"
+                "fixed z-[90] inset-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:p-0 md:inset-auto md:top-[62px] md:right-3 md:bottom-3 md:w-[min(760px,calc(100vw-24px))] md:rounded-[28px] bg-surface shadow-[0_16px_40px_-8px_rgba(0,0,0,0.6)] flex flex-col"
             } else {
-                "fixed z-[90] inset-0 md:inset-auto md:top-[62px] md:right-3 md:bottom-3 md:w-[420px] md:rounded-[28px] bg-surface shadow-[0_16px_40px_-8px_rgba(0,0,0,0.6)] flex flex-col"
+                "fixed z-[90] inset-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:p-0 md:inset-auto md:top-[62px] md:right-3 md:bottom-3 md:w-[420px] md:rounded-[28px] bg-surface shadow-[0_16px_40px_-8px_rgba(0,0,0,0.6)] flex flex-col"
             }>
             <div class="flex items-center gap-2 px-3 h-16 shrink-0">
                 <button type="button" on:click=new_chat disabled=move || empty.get() || busy.get()
@@ -387,7 +409,13 @@ fn Drawer(suggestions: Vec<String>, open: RwSignal<bool>, pill: NodeRef<html::Bu
                 }.into_any()
             } else {
                 view! {
-                    <div node_ref=list_ref class="flex-1 min-h-0 overflow-y-auto px-5 pt-2 pb-4" aria-live="polite">
+                    <div node_ref=list_ref class="flex-1 min-h-0 overflow-y-auto px-5 pt-2 pb-4" aria-live="polite"
+                        on:click=move |e| {
+                            // On a phone the panel covers the page: following a link in an answer closes it.
+                            if !crate::mobile_shell::is_phone() { return; }
+                            let on_link = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).and_then(|t| t.closest("a").ok().flatten()).is_some();
+                            if on_link { open.set(false); }
+                        }>
                         <div class="w-full max-w-[640px] mx-auto flex flex-col gap-4">
                             {move || turns.get().into_iter().map(|t| if t.user {
                                 view! { <p class="self-end max-w-[85%] rounded-[20px] bg-surface-2 px-4 py-2.5 text-sm leading-[1.5] whitespace-pre-wrap break-words">{t.text.clone()}</p> }.into_any()
