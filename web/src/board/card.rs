@@ -29,7 +29,6 @@ const EQUAL: &str = r#"<line x1="5" x2="19" y1="9" y2="9"/><line x1="5" x2="19" 
 const USER: &str = r#"<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>"#;
 const ARROW_UP: &str = r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#;
 const ARROW_DOWN: &str = r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#;
-const OPEN: &str = r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#;
 
 /// The filled Blocked icon: a solid triangle with the "!" cut out (Figma Icon/triangle-alert-fill).
 pub(crate) fn blocked_icon(class: &str) -> String {
@@ -276,6 +275,8 @@ where
 
     // Menus: one open at a time per card.
     let menu = RwSignal::new(None::<(&'static str, String)>); // ("card" | "priority", style)
+    // Delete asks first when the task has logged time (its hours leave Finance), as in the task modal.
+    let confirm_delete = RwSignal::new(false);
     let card_trigger = NodeRef::<leptos::html::Button>::new();
     let prio_trigger = NodeRef::<leptos::html::Button>::new();
     let close_menu = move |back: &'static str| {
@@ -572,10 +573,39 @@ where
                                     <button type="button" role="menuitem" class=ROW on:click=move |_| { menu.set(None); if let Some(a) = actions { a.archive.run((id.get_value(), title.get_value())) } }>
                                         <Svg html=ui::fill(fill::ARCHIVE, "size-4 text-subtle") /><span class="flex-1">"Archive task"</span>
                                     </button>
+                                    <button type="button" role="menuitem" class=ROW.replace(" text-fg ", " text-delayed ") on:click=move |_| {
+                                        menu.set(None);
+                                        if logged >= 60 { confirm_delete.set(true); return; }
+                                        if let Some(a) = actions { a.delete.run((id.get_value(), title.get_value())) }
+                                    }>
+                                        <Svg html=ui::fill(fill::TRASH, "size-4") /><span class="flex-1">"Delete task"</span>
+                                    </button>
                                 }
                             })}
                         </div>
                     }.into_any()
+                }
+            })}
+            {move || confirm_delete.get().then(|| {
+                let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { e.stop_propagation(); confirm_delete.set(false) });
+                on_cleanup(move || esc.remove());
+                view! {
+                    <div class="fixed inset-0 z-[90] bg-black/60 grid place-items-center p-4 cursor-default" on:mousedown=move |ev| if ev.target() == ev.current_target() { confirm_delete.set(false) }
+                        on:click=move |ev| ev.stop_propagation()>
+                        <div role="alertdialog" aria-modal="true" aria-labelledby="card-del-title" aria-describedby="card-del-body" class="w-full max-w-md rounded-2xl bg-surface-2 p-6 shadow-2xl">
+                            <h2 id="card-del-title" class="font-semibold text-xl leading-[1.3]">{format!("Delete “{}”?", title.get_value())}</h2>
+                            <p id="card-del-body" class="mt-3 text-sm leading-[1.5] text-muted">
+                                {format!("{} of logged time will be removed from Finance and from timesheets. Archive it instead to hide it from the board and keep its hours.", ui::fmt_duration(logged, false))}
+                            </p>
+                            <div class="mt-6 flex flex-wrap justify-end gap-2">
+                                <button type="button" class="btn-ghost btn-sm" on:click=move |_| confirm_delete.set(false)>"Cancel"</button>
+                                <button type="button" class="btn-secondary btn-sm" on:click=move |_| { confirm_delete.set(false); if let Some(a) = actions { a.delete.run((id.get_value(), title.get_value())) } }>
+                                    <Svg html=ui::fill(fill::TRASH, "size-4 text-delayed") />"Delete task"
+                                </button>
+                                <button type="button" class="btn-primary btn-sm" autofocus on:click=move |_| { confirm_delete.set(false); if let Some(a) = actions { a.archive.run((id.get_value(), title.get_value())) } }>"Archive instead"</button>
+                            </div>
+                        </div>
+                    </div>
                 }
             })}
         </li>
