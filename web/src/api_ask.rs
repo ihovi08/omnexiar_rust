@@ -1,7 +1,8 @@
 //! Ask Omnexiar (components/shell/AskPanel.tsx): the header "✦ Ask" pill and the right-hand panel. Answers about the
 //! person's own workspace; proposed changes come back as cards that only run on Confirm. Renders nothing unless
 //! GET /api/ask says the assistant is available (or, for the owner, that it still needs setting up).
-use crate::{api, icons};
+use crate::{api, icons, Me};
+use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use leptos::html;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -11,6 +12,12 @@ use serde_json::{json, Value};
 
 const X: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>"##;
 const SHIELD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-3.5 shrink-0 mt-0.5"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></svg>"##;
+const SHIELD_BTN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-5" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></svg>"##;
+const MIC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-5" aria-hidden="true"><path d="M12 19v3"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><rect x="9" y="2" width="6" height="13" rx="3"></rect></svg>"##;
+const ARROW_UP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" class="size-5" aria-hidden="true"><path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path></svg>"##;
+const NEW_CHAT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-[18px]" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path></svg>"##;
+const EXPAND: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true"><path d="M15 3h6v6"></path><path d="m21 3-7 7"></path><path d="m3 21 7-7"></path><path d="M9 21H3v-6"></path></svg>"##;
+const SHRINK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="size-4" aria-hidden="true"><path d="m14 10 7-7"></path><path d="M20 10h-6V4"></path><path d="m3 21 7-7"></path><path d="M4 14h6v6"></path></svg>"##;
 const PILL: &str = "hit-44 flex items-center justify-center gap-1.5 h-[35px] w-[35px] md:w-auto rounded-full border border-focus md:px-3.5 text-sm font-medium text-brand-text hover:bg-brand-subtle";
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -243,7 +250,7 @@ pub fn AskPanel() -> impl IntoView {
 #[component]
 fn Drawer(suggestions: Vec<String>, open: RwSignal<bool>, pill: NodeRef<html::Button>) -> impl IntoView {
     let Store { turns, q, busy, .. } = store();
-    let input_ref = NodeRef::<html::Input>::new();
+    let input_ref = NodeRef::<html::Textarea>::new();
     let list_ref = NodeRef::<html::Div>::new();
     let has_suggestions = !suggestions.is_empty();
 
@@ -313,58 +320,226 @@ fn Drawer(suggestions: Vec<String>, open: RwSignal<bool>, pill: NodeRef<html::Bu
         });
     };
 
+    let wide = RwSignal::new(false);
+    let empty = Memo::new(move |_| turns.with(|t| t.is_empty()));
+    let send = Callback::new(move |text: String| ask(text));
+    let first_name = use_context::<RwSignal<Option<Me>>>()
+        .and_then(|m| m.get_untracked())
+        .and_then(|m| m.name.split_whitespace().next().map(String::from))
+        .unwrap_or_default();
+    let suggestions = StoredValue::new(suggestions);
+    let new_chat = move |_| {
+        turns.set(Vec::new());
+        q.set(String::new());
+    };
+
     view! {
         <aside role="dialog" aria-label="Ask Omnexiar" aria-modal="false"
-            class="fixed z-[90] inset-0 md:inset-auto md:top-[54px] md:right-0 md:bottom-0 md:w-[408px] bg-surface md:border-l border-line shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45)] flex flex-col animate-[fade-in_.25s_ease-out]">
-            <div class="flex items-center gap-2 px-6 h-16 shrink-0">
-                <span class="contents [&>svg]:size-4 [&>svg]:text-brand-text" inner_html=icons::ASK></span>
-                <h2 class="flex-1 text-base leading-[1.4] font-semibold">"Ask Omnexiar"</h2>
-                <button on:click=move |_| close() aria-label="Close Ask Omnexiar" class="size-11 -mr-3 grid place-items-center rounded-full text-muted hover:text-fg">
-                    <span class="contents" inner_html=X></span>
+            class=move || if wide.get() {
+                "fixed z-[90] inset-0 md:inset-auto md:top-[62px] md:right-3 md:bottom-3 md:w-[min(760px,calc(100vw-24px))] md:rounded-[28px] bg-surface shadow-[0_16px_40px_-8px_rgba(0,0,0,0.6)] flex flex-col"
+            } else {
+                "fixed z-[90] inset-0 md:inset-auto md:top-[62px] md:right-3 md:bottom-3 md:w-[420px] md:rounded-[28px] bg-surface shadow-[0_16px_40px_-8px_rgba(0,0,0,0.6)] flex flex-col"
+            }>
+            <div class="flex items-center gap-2 px-3 h-16 shrink-0">
+                <button type="button" on:click=new_chat disabled=move || empty.get() || busy.get()
+                    title="New chat" aria-label="New chat"
+                    class="size-10 grid place-items-center rounded-full bg-surface-2 text-muted hover:text-fg hover:bg-hover disabled:opacity-40 disabled:hover:bg-surface-2 disabled:hover:text-muted">
+                    <span class="contents" inner_html=NEW_CHAT></span>
                 </button>
+                <span class="flex-1"></span>
+                <div class="flex items-center gap-0.5 rounded-full bg-surface-2 p-1">
+                    <button type="button" on:click=move |_| wide.update(|w| *w = !*w)
+                        aria-pressed=move || wide.get().to_string() title=move || if wide.get() { "Make narrower" } else { "Make wider" }
+                        aria-label=move || if wide.get() { "Make the panel narrower" } else { "Make the panel wider" }
+                        class="hidden md:grid size-9 place-items-center rounded-full text-muted hover:text-fg hover:bg-hover">
+                        {move || if wide.get() { view! { <span class="contents" inner_html=SHRINK></span> } } else { view! { <span class="contents" inner_html=EXPAND></span> } }}
+                    </button>
+                    <button type="button" on:click=move |_| close() aria-label="Close Ask Omnexiar" title="Close"
+                        class="size-9 grid place-items-center rounded-full text-muted hover:text-fg hover:bg-hover">
+                        <span class="contents" inner_html=X></span>
+                    </button>
+                </div>
             </div>
-            <div node_ref=list_ref class="flex-1 min-h-0 overflow-y-auto px-6 pb-4 flex flex-col gap-4" aria-live="polite">
-                <p class="flex gap-2 text-xs leading-[1.5] text-muted">
+            {move || if empty.get() {
+                let hello = if first_name.is_empty() { "Hello 👋".to_string() } else { format!("Hello {first_name} 👋") };
+                view! {
+                    <div class="flex-1 min-h-0 overflow-y-auto px-5 flex flex-col">
+                        <div class="my-auto w-full max-w-[560px] mx-auto flex flex-col items-center gap-6 py-8">
+                            <div class="relative size-24 grid place-items-center" aria-hidden="true">
+                                <span class="absolute -inset-8 rounded-full bg-[radial-gradient(circle,rgba(18,104,220,0.45)_0%,rgba(18,104,220,0)_68%)]"></span>
+                                <img src="/brand/omnexiar-symbol.svg" alt="" width="72" height="72" class="relative size-[72px] select-none" draggable="false" />
+                            </div>
+                            <h2 class="text-[28px] leading-[1.2] font-semibold tracking-[-0.3px] text-center">{hello}</h2>
+                            <div class="w-full"><Composer input_ref=input_ref send=send /></div>
+                            {has_suggestions.then(|| view! {
+                                <div class="flex flex-wrap justify-center gap-2">
+                                    {suggestions.get_value().into_iter().map(|s| {
+                                        let label = s.clone();
+                                        view! {
+                                            <button type="button" on:click=move |_| ask(s.clone()) disabled=move || busy.get()
+                                                class="min-h-9 rounded-full bg-surface-2 px-3.5 text-xs leading-[1.5] font-medium text-muted hover:text-fg hover:bg-hover text-left">{label}</button>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            })}
+                        </div>
+                    </div>
+                }.into_any()
+            } else {
+                view! {
+                    <div node_ref=list_ref class="flex-1 min-h-0 overflow-y-auto px-5 pt-2 pb-4" aria-live="polite">
+                        <div class="w-full max-w-[640px] mx-auto flex flex-col gap-4">
+                            {move || turns.get().into_iter().map(|t| if t.user {
+                                view! { <p class="self-end max-w-[85%] rounded-[20px] bg-surface-2 px-4 py-2.5 text-sm leading-[1.5] whitespace-pre-wrap break-words">{t.text.clone()}</p> }.into_any()
+                            } else {
+                                let cls = if t.error { "text-sm leading-[1.6] whitespace-pre-wrap break-words text-delayed" } else { "text-sm leading-[1.6] whitespace-pre-wrap break-words text-fg" };
+                                view! {
+                                    <div class="flex gap-3 min-w-0">
+                                        <img src="/brand/omnexiar-symbol.svg" alt="" aria-hidden="true" width="24" height="24" class="size-6 shrink-0 mt-0.5 select-none" draggable="false" />
+                                        <div class="flex-1 min-w-0 flex flex-col gap-3">
+                                            <div class=cls>{rich(&t.text)}</div>
+                                            {t.cards.iter().cloned().map(|c| view! { <ProposalCard c=c /> }).collect_view()}
+                                        </div>
+                                    </div>
+                                }.into_any()
+                            }).collect_view()}
+                            <Show when=move || busy.get()>
+                                <p class="pl-9 text-xs text-muted" role="status">"Looking it up…"</p>
+                            </Show>
+                        </div>
+                    </div>
+                    <div class="shrink-0 px-4"><div class="w-full max-w-[640px] mx-auto"><Composer input_ref=input_ref send=send /></div></div>
+                }.into_any()
+            }}
+            <p class="shrink-0 px-6 py-3 text-center text-xs leading-[1.5] text-faint">"AI can make mistakes. Double-check before acting on it."</p>
+        </aside>
+    }
+}
+
+/// The message box: a growing text area, the privacy note behind the shield, dictation where the browser has it, Send.
+#[component]
+fn Composer(input_ref: NodeRef<html::Textarea>, send: Callback<String>) -> impl IntoView {
+    let Store { q, busy, .. } = store();
+    let privacy = RwSignal::new(false);
+    let listening = RwSignal::new(false);
+    let rec = StoredValue::new_local(None::<JsValue>);
+    let base = StoredValue::new(String::new());
+    let can_speak = speech_ctor().is_some();
+    let fit = move || {
+        if let Some(t) = input_ref.get_untracked() {
+            let s = web_sys::HtmlElement::style(&t);
+            let _ = s.set_property("height", "auto");
+            let _ = s.set_property("height", &format!("{}px", t.scroll_height().clamp(24, 160)));
+        }
+    };
+    Effect::new(move |_| {
+        q.track();
+        fit();
+    });
+    let submit = move || {
+        if listening.get_untracked() {
+            if let Some(r) = rec.get_value() { let _ = call0(&r, "stop"); }
+        }
+        let text = q.get_untracked();
+        if text.trim().is_empty() || busy.get_untracked() {
+            return;
+        }
+        send.run(text);
+    };
+    let mic = move |_| {
+        if listening.get_untracked() {
+            if let Some(r) = rec.get_value() { let _ = call0(&r, "stop"); }
+            return;
+        }
+        if rec.with_value(|r| r.is_none()) {
+            let Some(ctor) = speech_ctor() else { return };
+            let Ok(r) = js_sys::Reflect::construct(&ctor, &js_sys::Array::new()) else { return };
+            let set = |k: &str, v: &JsValue| { let _ = js_sys::Reflect::set(&r, &k.into(), v); };
+            set("interimResults", &true.into());
+            set("continuous", &false.into());
+            let on_result = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
+                let heard = transcript(&e);
+                let b = base.try_get_value().unwrap_or_default();
+                q.try_set(if b.trim().is_empty() { heard } else { format!("{} {}", b.trim_end(), heard.trim_start()) });
+            });
+            set("onresult", on_result.as_ref());
+            on_result.forget();
+            let on_end = Closure::<dyn FnMut(JsValue)>::new(move |_| { listening.try_set(false); });
+            set("onend", on_end.as_ref());
+            set("onerror", on_end.as_ref());
+            on_end.forget();
+            rec.set_value(Some(r));
+        }
+        base.set_value(q.get_untracked());
+        if let Some(r) = rec.get_value() {
+            if call0(&r, "start").is_ok() { listening.set(true); }
+        }
+    };
+    on_cleanup(move || {
+        if let Some(Some(r)) = rec.try_get_value() { let _ = call0(&r, "abort"); }
+    });
+    view! {
+        <form on:submit=move |e| { e.prevent_default(); submit(); } class="rounded-[24px] bg-surface-2 focus-within:ring-0 focus-within:bg-hover px-4 pt-3.5 pb-2 flex flex-col gap-2">
+            <Show when=move || privacy.get()>
+                <p id="ask-privacy" class="flex gap-2 text-xs leading-[1.5] text-muted">
                     <span class="contents" inner_html=SHIELD></span>
                     "It only sees what you can see. It can suggest changes, and nothing happens until you press Confirm."
                 </p>
-                <Show when=move || turns.with(|t| t.is_empty()) && has_suggestions>
-                    <div class="flex flex-col items-start gap-2 border-b border-line pb-4">
-                        {suggestions.clone().into_iter().map(|s| {
-                            let label = s.clone();
-                            view! {
-                                <button on:click=move |_| ask(s.clone()) disabled=move || busy.get()
-                                    class="min-h-9 rounded-full border border-hover bg-surface-2 px-3 text-xs leading-[1.5] font-medium text-fg hover:border-line-strong text-left">{label}</button>
-                            }
-                        }).collect_view()}
-                    </div>
-                </Show>
-                {move || turns.get().into_iter().map(|t| if t.user {
-                    view! { <p class="self-end max-w-[85%] rounded-2xl bg-brand-subtle px-4 py-2.5 text-sm leading-[1.5] whitespace-pre-wrap break-words">{t.text.clone()}</p> }.into_any()
-                } else {
-                    let cls = if t.error { "text-sm leading-[1.6] whitespace-pre-wrap break-words text-delayed" } else { "text-sm leading-[1.6] whitespace-pre-wrap break-words text-fg" };
-                    view! {
-                        <div class="flex flex-col gap-3 min-w-0">
-                            <div class=cls>{rich(&t.text)}</div>
-                            {t.cards.iter().cloned().map(|c| view! { <ProposalCard c=c /> }).collect_view()}
-                        </div>
-                    }.into_any()
-                }).collect_view()}
-                <Show when=move || busy.get()>
-                    <p class="text-xs text-muted animate-pulse" role="status">"Looking it up…"</p>
-                </Show>
+            </Show>
+            <textarea node_ref=input_ref rows="1" maxlength="1000" prop:value=move || q.get()
+                on:input=move |e| q.set(event_target_value(&e))
+                on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Enter" && !e.shift_key() && !e.is_composing() { e.prevent_default(); submit(); }
+                placeholder="Ask anything, or ask it to set something up" aria-label="Ask a question"
+                class="w-full min-h-6 max-h-40 resize-none bg-transparent text-[15px] leading-[1.6] text-fg outline-none focus-visible:outline-none placeholder:text-faint"></textarea>
+            <div class="flex items-center gap-1 -mx-2">
+                <button type="button" on:click=move |_| privacy.update(|p| *p = !*p)
+                    aria-expanded=move || privacy.get().to_string() aria-controls="ask-privacy" title="What it can see"
+                    aria-label="What Ask Omnexiar can see"
+                    class="size-10 grid place-items-center rounded-full text-subtle hover:text-fg hover:bg-hover">
+                    <span class="contents" inner_html=SHIELD_BTN></span>
+                </button>
+                <span class="flex-1"></span>
+                {can_speak.then(|| view! {
+                    <button type="button" on:click=mic
+                        aria-pressed=move || listening.get().to_string()
+                        title=move || if listening.get() { "Stop dictation" } else { "Dictate" }
+                        aria-label=move || if listening.get() { "Stop dictation" } else { "Dictate a message" }
+                        class=move || if listening.get() { "size-10 grid place-items-center rounded-full bg-brand-subtle text-brand-text" } else { "size-10 grid place-items-center rounded-full text-subtle hover:text-fg hover:bg-hover" }>
+                        <span class="contents" inner_html=MIC></span>
+                    </button>
+                })}
+                <button type="submit" aria-label="Send" title="Send"
+                    disabled=move || busy.get() || q.with(|q| q.trim().is_empty())
+                    class="size-10 grid place-items-center rounded-full bg-brand text-white hover:bg-brand-600 disabled:bg-track disabled:text-faint">
+                    <span class="contents" inner_html=ARROW_UP></span>
+                </button>
             </div>
-            <form class="shrink-0 px-6 pb-6 pt-2" on:submit=move |e| { e.prevent_default(); ask(q.get_untracked()); }>
-                <div class="flex items-center gap-1 rounded-full border border-line-strong bg-surface-2 pl-4 pr-1 focus-within:border-focus">
-                    <input node_ref=input_ref prop:value=move || q.get() on:input=move |e| q.set(event_target_value(&e)) maxlength="1000"
-                        placeholder="Ask a question or ask it to set something up…" aria-label="Ask a question"
-                        class="flex-1 min-w-0 h-11 bg-transparent text-sm outline-none focus-visible:outline-none placeholder:text-faint" />
-                    <button type="submit" disabled=move || busy.get() || q.with(|q| q.trim().is_empty()) class="btn-primary btn-sm px-4">"Send"</button>
-                </div>
-                <p class="pt-2 text-xs leading-[1.5] text-faint">"Answers can be wrong — check the linked item before acting on it."</p>
-            </form>
-        </aside>
+        </form>
     }
+}
+
+/// The browser's speech recognition constructor (Chrome, Edge and Safari have one; Firefox doesn't).
+fn speech_ctor() -> Option<js_sys::Function> {
+    let w: JsValue = window().into();
+    ["SpeechRecognition", "webkitSpeechRecognition"].iter().find_map(|n| {
+        js_sys::Reflect::get(&w, &(*n).into()).ok().filter(|v| v.is_function()).map(|v| v.unchecked_into())
+    })
+}
+
+fn call0(target: &JsValue, method: &str) -> Result<JsValue, JsValue> {
+    js_sys::Reflect::get(target, &method.into())?.dyn_into::<js_sys::Function>()?.call0(target)
+}
+
+/// Everything heard so far in this dictation, interim words included.
+fn transcript(e: &JsValue) -> String {
+    let Ok(results) = js_sys::Reflect::get(e, &"results".into()) else { return String::new() };
+    let n = js_sys::Reflect::get(&results, &"length".into()).ok().and_then(|v| v.as_f64()).unwrap_or(0.0) as u32;
+    (0..n)
+        .filter_map(|i| js_sys::Reflect::get_u32(&results, i).ok())
+        .filter_map(|r| js_sys::Reflect::get_u32(&r, 0).ok())
+        .filter_map(|a| js_sys::Reflect::get(&a, &"transcript".into()).ok()?.as_string())
+        .collect::<Vec<_>>()
+        .join("")
 }
 
 #[component]
@@ -412,7 +587,7 @@ fn ProposalCard(c: Card) -> impl IntoView {
     };
     let running = move || state.get() == PState::Running;
     view! {
-        <section role="group" aria-label=format!("Proposed change: {}", p.title) class="min-w-0 rounded-xl border border-line bg-surface-2 p-4 flex flex-col gap-3">
+        <section role="group" aria-label=format!("Proposed change: {}", p.title) class="min-w-0 rounded-2xl bg-surface-2 p-4 flex flex-col gap-3">
             <p class="text-xs font-semibold text-muted">"Proposed change"</p>
             <h3 class="text-sm font-semibold leading-[1.4] break-words">{p.title.clone()}</h3>
             {(!p.lines.is_empty()).then(|| view! {
