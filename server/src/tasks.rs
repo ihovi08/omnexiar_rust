@@ -170,6 +170,20 @@ pub async fn detail(State(state): State<Shared>, me: Me, Path(id): Path<String>)
             .fetch_optional(&state.db)
             .await?;
     let shared = shared_with(&state, &b).await?;
+    // Who blocked it and when: the first "blocker set" since it was last cleared (editing the reason keeps the start).
+    let blocked: Option<(Option<String>, NaiveDateTime)> = if t.12.as_deref().is_some_and(|n| !n.trim().is_empty()) {
+        sqlx::query_as(
+            r#"select u.name, a."createdAt" from "TaskActivity" a left join "User" u on u.id = a."actorId"
+               where a."taskId" = $1 and a.type = 'BLOCKER' and (a.data::json->>'to') is not null
+                 and a."createdAt" > coalesce((select max(c."createdAt") from "TaskActivity" c where c."taskId" = $1 and c.type = 'BLOCKER' and (c.data::json->>'to') is null), 'epoch'::timestamp)
+               order by a."createdAt" asc limit 1"#,
+        )
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+    } else {
+        None
+    };
     let parent_archived = match &b.parent_board_id {
         Some(p) => load_board(&state, p).await?.map(|p| p.archived_at.is_some()).unwrap_or(false),
         None => false,
@@ -184,6 +198,8 @@ pub async fn detail(State(state): State<Shared>, me: Me, Path(id): Path<String>)
         "comments": comments, "timeEntries": entries, "activity": activity, "fields": fields,
         "columns": columns.into_iter().map(|(i, n, c)| json!({ "id": i, "name": n, "color": c })).collect::<Vec<_>>(),
         "runningSince": running.map(|r| iso(Some(r.1))),
+        "blockedBy": blocked.as_ref().and_then(|b| b.0.clone()),
+        "blockedAt": blocked.map(|b| iso(Some(b.1))),
         "me": me.id,
     })))
 }

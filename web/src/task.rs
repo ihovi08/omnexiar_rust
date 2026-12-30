@@ -46,6 +46,10 @@ struct Detail {
     estimate_minutes: Option<i64>,
     labels: Option<String>,
     status_note: Option<String>,
+    #[serde(default)]
+    blocked_by: Option<String>,
+    #[serde(default)]
+    blocked_at: Option<String>,
     client_hidden: bool,
     archived_at: Option<String>,
     shared_with: Option<String>,
@@ -564,7 +568,13 @@ where
                     <div class="rounded-xl bg-surface-2 px-4 py-3">
                         <div class="flex items-center gap-2">
                             {on.then(|| view! { <Svg html=BLOCKED_ICON.to_string() /> })}
-                            <p id="blocked-label" class="flex-1 text-sm leading-[1.5] font-medium">"Blocked"</p>
+                            <div class="flex-1 min-w-0">
+                                <p id="blocked-label" class="text-sm leading-[1.5] font-medium">"Blocked"</p>
+                                {on.then(|| d.with_value(|d| d.blocked_at.clone().map(|at| {
+                                    let who = d.blocked_by.clone().map(|n| format!("Blocked by {n} · ")).unwrap_or_else(|| "Blocked ".into());
+                                    view! { <p class="text-xs leading-[1.5] text-muted">{who}{ui::ago(&at)}</p> }
+                                }))).flatten()}
+                            </div>
                             <button type="button" role="switch" aria-checked=on.to_string() aria-labelledby="blocked-label" disabled=read_only
                                 on:click=move |_| save(json!({ "statusNote": if on { Value::Null } else { Value::String("Blocked".into()) } }))
                                 class=if on { "relative h-6 w-11 shrink-0 rounded-full bg-brand" } else { "relative h-6 w-11 shrink-0 rounded-full bg-track" }>
