@@ -50,8 +50,12 @@ pub fn keys() -> RwSignal<u32> {
 }
 /// The passphrase dialog: open unless the person chose "Not now".
 pub fn gate() -> RwSignal<bool> {
-    GATE.with(|g| match g.get() { Some(s) => s, None => { let s = RwSignal::new(true); g.set(Some(s)); s } })
+    // "Not now" holds for the rest of this browser session; the banner above the composer still offers it.
+    GATE.with(|g| match g.get() { Some(s) => s, None => { let s = RwSignal::new(!js::session_flag(GATE_LATER)); g.set(Some(s)); s } })
 }
+const GATE_LATER: &str = "omx-e2ee-gate-later";
+/// Closes the dialog and remembers it for this session.
+fn not_now() { js::set_session_flag(GATE_LATER); gate().set(false); }
 pub fn status() -> Status { keys().get(); e2ee::status() }
 
 /// Starts the engine for the signed-in person (once) and hooks it to the live link. Called by the app shell.
@@ -334,7 +338,7 @@ pub fn Gate(me: String) -> impl IntoView {
                 let setup = s == Status::NeedsSetup || fresh.get();
                 let title = match (&s, fresh.get()) { (Status::Unsupported(_), _) => "Encryption isn’t available here", (_, true) => "Start over with new keys", (Status::NeedsSetup, _) => "Turn on end-to-end encryption", _ => "Restore your messages" };
                 view! {
-                    <Modal title=title.to_string() size="480" close=Callback::new(move |_| gate().set(false))>
+                    <Modal title=title.to_string() size="480" close=Callback::new(move |_| not_now())>
                         {match s.clone() {
                             Status::Unsupported(why) => view! {
                                 <p class="text-sm leading-[1.5] text-muted">{why}</p>
@@ -353,16 +357,16 @@ pub fn Gate(me: String) -> impl IntoView {
                                         }}</p>
                                     </div>
                                     {(!setup && !e2ee::server_backup()).then(|| view! {
-                                        <p class="text-xs leading-[1.5] text-warning" role="alert">"You haven’t set a recovery passphrase yet, so there’s no key backup to restore. Set one in another browser where you use chat (Privacy and security), then restore here. Or start over with new keys."</p>
+                                        <p class="text-xs leading-[1.5] text-warning" role="alert">"You haven’t set a recovery passphrase yet, so there’s no key backup to restore. Set one in the browser where you first used chat, then restore here. Or start over with new keys."</p>
                                     })}
                                     {(setup || e2ee::server_backup()).then(|| field(if setup { "Recovery passphrase" } else { "Your recovery passphrase" }, "e2ee-pass", pass, if setup { "new-password" } else { "current-password" }))}
                                     {setup.then(|| field("Type it again", "e2ee-pass2", pass2, "new-password"))}
                                     {move || error.get().map(|e| view! { <p class="text-xs leading-[1.5] text-delayed" role="alert">{e}</p> })}
-                                    <div class="flex items-center gap-2 pt-1">
+                                    <div class="flex flex-wrap items-center gap-2 pt-1 max-sm:flex-col-reverse max-sm:items-stretch">
                                         {(!setup).then(|| view! { <button type="button" class="btn-ghost btn-sm" on:click=move |_| { fresh.set(true); error.set(None); }>"Forgot it? Start over"</button> })}
                                         {(fresh.get()).then(|| view! { <button type="button" class="btn-ghost btn-sm" on:click=move |_| { fresh.set(false); error.set(None); }>"Back"</button> })}
-                                        <span class="flex-1"></span>
-                                        <button type="button" class="btn-ghost btn-sm" on:click=move |_| gate().set(false)>"Not now"</button>
+                                        <span class="flex-1 max-sm:hidden"></span>
+                                        <button type="button" class="btn-ghost btn-sm" on:click=move |_| not_now()>"Not now"</button>
                                         <button type="submit" class="btn-primary btn-sm" disabled=move || busy.get() || (!setup && !e2ee::server_backup())>
                                             {move || if busy.get() { "Working…" } else if fresh.get() { "Replace my keys" } else if setup { "Turn on encryption" } else { "Restore" }}
                                         </button>
@@ -562,8 +566,8 @@ pub fn PrivacyPanel(channel_id: String, other: Option<(String, String)>, timer: 
                 })}
                 <section class="space-y-2">
                     <h3 class="text-sm font-semibold leading-[1.5]">"Recovery passphrase"</h3>
-                    <p class="text-xs leading-[1.5] text-muted">{move || { keys().get(); if e2ee::has_passphrase() { "Unlocks your encrypted key backup on a new device." } else { "Not set yet: without it, your messages can only be read in this browser." } }}</p>
-                    {move || if changing.get() { view! { <PassphraseForm done=Callback::new(move |_| changing.set(false)) /> }.into_any() } else { view! { <button class="btn-secondary btn-sm" on:click=move |_| changing.set(true)>{if e2ee::has_passphrase() { "Change passphrase" } else { "Set passphrase" }}</button> }.into_any() }}
+                    <p class="text-xs leading-[1.5] text-muted">{move || { keys().get(); if !matches!(e2ee::status(), Status::Ready) { "This browser doesn’t have your keys yet. Restore them to read and send messages here." } else if e2ee::has_passphrase() { "Unlocks your encrypted key backup on a new device." } else { "Not set yet: without it, your messages can only be read in this browser." } }}</p>
+                    {move || if !matches!({ keys().get(); e2ee::status() }, Status::Ready) { view! { <button class="btn-secondary btn-sm" on:click=move |_| gate().set(true)>"Restore"</button> }.into_any() } else if changing.get() { view! { <PassphraseForm done=Callback::new(move |_| changing.set(false)) /> }.into_any() } else { view! { <button class="btn-secondary btn-sm" on:click=move |_| changing.set(true)>{if e2ee::has_passphrase() { "Change passphrase" } else { "Set passphrase" }}</button> }.into_any() }}
                 </section>
                 <p class="text-xs leading-[1.5] text-faint">{move || { keys().get(); e2ee::my_device().map(|d| format!("This browser: {d}")).unwrap_or_default() }}</p>
             </div>

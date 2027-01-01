@@ -72,6 +72,25 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, ApiErr> {
 
 /// The answer for `path` as JSON (a prefetched copy, else the network); with `keep`, remembered for [`load`].
 async fn get_value(path: &str, keep: bool) -> Result<Value, ApiErr> {
+    load_value(path, keep).await.map_err(signed_out_check)
+}
+
+/// A screen's own request answered "signed out" (or "set up two-factor first"): leave for sign-in. Background
+/// loads (warm-up, prefetch) never do this: they may ask for a page this person can't open, which is not a sign-out.
+fn signed_out_check(e: ApiErr) -> ApiErr {
+    if e.status == 401 {
+        let _ = leptos::prelude::window().location().set_href("/api/auth/expired");
+        return ApiErr::msg(SIGNED_OUT);
+    }
+    if e.status == 403 && e.error == MFA_SETUP_FIRST {
+        open_mfa_setup();
+        return ApiErr::msg(SIGNED_OUT);
+    }
+    e
+}
+
+/// [`get_value`] without leaving for sign-in on a 401.
+async fn load_value(path: &str, keep: bool) -> Result<Value, ApiErr> {
     let gen = GEN.with(|g| g.get());
     let v = match take_prefetched(path) {
         Some(v) => v,
@@ -108,7 +127,8 @@ async fn fetch_shared(path: &str) -> Result<Value, ApiErr> {
     let f: Shared = std::rc::Rc::new(std::cell::RefCell::new(Flight { done: None, waiting: vec![] }));
     FLIGHTS.with(|m| m.borrow_mut().insert(k.clone(), f.clone()));
     let r = match Request::get(path).send().await {
-        Ok(r) => read::<Value>(r, true).await,
+        // Never leaves the page itself: the caller decides (see signed_out_check).
+        Ok(r) => read::<Value>(r, false).await,
         Err(_) => Err(ApiErr::msg("Can't reach the server")),
     };
     FLIGHTS.with(|m| m.borrow_mut().remove(&k));
@@ -332,13 +352,20 @@ fn link_paths(href: &str) -> Vec<String> {
     if only_tab { v.iter().map(|s| s.to_string()).collect() } else { vec![] }
 }
 
+thread_local! { static NO_PREFETCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// The client portal loads other data than the staff screens: nothing is fetched ahead for it.
+pub fn set_no_prefetch(on: bool) { NO_PREFETCH.with(|c| c.set(on)); }
+
 /// A link is pointed at, touched or focused: start loading what its screen shows first, unless it is kept already.
 fn prefetch_link(href: &str) {
+    if NO_PREFETCH.with(|c| c.get()) { return; }
     for p in link_paths(href) { if kept(&p).is_none() { prefetch(&p); } }
 }
 
 /// Fetched when a menu item is pointed at or touched.
 pub fn prefetch_screen(href: &str) {
+    if NO_PREFETCH.with(|c| c.get()) { return; }
     for p in screen_paths(href) { prefetch(p); }
 }
 
@@ -357,6 +384,7 @@ fn inner_links(href: &str) -> &'static [&'static str] {
 /// shows at once (the screen still refreshes itself when opened). Then, one at a time, the tabs and sub-pages inside
 /// them and the first Settings pages. A page this person may not open just answers with an error, which is not kept.
 pub fn warm_screens(hrefs: Vec<&'static str>) {
+    if hrefs.is_empty() { return; }
     let mut inner: Vec<String> = hrefs.iter().flat_map(|h| inner_links(h).iter().map(|s| s.to_string())).collect();
     inner.extend(["/settings", "/settings/notifications", "/settings/modules", "/settings/integrations", "/settings/api",
         "/settings/roles", "/settings/approvals", "/settings/time-tracking", "/settings/setup", "/settings/invoicing",
@@ -378,7 +406,7 @@ pub fn warm_screens(hrefs: Vec<&'static str>) {
                 let h = h.as_str();
                 for p in link_paths(h) {
                     if kept(&p).is_some() || !IN_FLIGHT.with(|f| f.borrow_mut().insert(p.clone())) { continue; }
-                    let _ = get_value(&p, true).await;
+                    let _ = load_value(&p, true).await;
                     IN_FLIGHT.with(|f| f.borrow_mut().remove(&p));
                 }
             }
@@ -389,7 +417,7 @@ pub fn warm_screens(hrefs: Vec<&'static str>) {
             for &p in screen_paths(h) {
                 if kept(p).is_some() || !IN_FLIGHT.with(|f| f.borrow_mut().insert(p.to_string())) { continue; }
                 leptos::task::spawn_local(async move {
-                    let r = get_value(p, true).await;
+                    let r = load_value(p, true).await;
                     IN_FLIGHT.with(|f| f.borrow_mut().remove(p));
                     // Chat opens one conversation: have that ready too.
                     if let (true, Ok(v)) = (p == "/api/chat", &r) {

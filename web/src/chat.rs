@@ -275,10 +275,18 @@ impl S {
     }
 }
 
+/// The person reading is a client: the "shared with a client" warnings are written for staff.
+fn viewer_is_client() -> bool {
+    use_context::<RwSignal<Option<crate::Me>>>().and_then(|m| m.try_get_untracked().flatten()).is_some_and(|m| m.role == "CLIENT")
+}
+
 fn header_sub(ch: &ChannelInfo, members: usize, files: i64, with_counts: bool) -> String {
     let mut counts: Vec<String> = vec![];
     if !ch.is_direct { counts.push(plural(members as i64, "member", "members")); }
     counts.push(plural(files, "file", "files"));
+    if ch.shared.is_some() && viewer_is_client() {
+        return if with_counts { std::iter::once("Shared with the team".to_string()).chain(counts).collect::<Vec<_>>().join(" · ") } else { "Shared with the team".into() };
+    }
     if let Some(sh) = &ch.shared {
         if with_counts { return std::iter::once(format!("Shared with {}", sh.org_name)).chain(counts).collect::<Vec<_>>().join(" · "); }
         let who = match sh.client_names.split_first() {
@@ -639,7 +647,7 @@ fn Chat(p: Page) -> impl IntoView {
                             <span class="flex-1 min-w-0 flex flex-col gap-0.5">
                                 <span class="flex items-center gap-1.5 min-w-0">
                                     <span class=if unread_shown { "text-sm leading-[1.5] truncate font-semibold text-fg" } else { "text-sm leading-[1.5] truncate font-medium text-fg" }>{n.name.clone()}</span>
-                                    {n.external.then(|| view! { <span class="tag-warning font-medium leading-[1.3] shrink-0" title="Shared with a client">"External"</span> })}
+                                    {(n.external && !viewer_is_client()).then(|| view! { <span class="tag-warning font-medium leading-[1.3] shrink-0" title="Shared with a client">"External"</span> })}
                                     <span class="flex-1"></span>
                                     {draft.then(|| view! { <span aria-label="Unsent draft" class="contents"><Svg html=ic(ci::L_PENCIL, "size-3 text-faint shrink-0") /></span> })}
                                     {pinned_row.then(|| view! { <span aria-label=if n.always_pinned { "Always pinned" } else { "Pinned" } class="contents"><Svg html=ic(ci::PIN_FILL, "size-3.5 text-subtle shrink-0") /></span> })}
@@ -736,8 +744,8 @@ fn Chat(p: Page) -> impl IntoView {
     };
 
     let ch_name_label = if ch.is_direct { ch.name.clone() } else { format!("#{}", ch.name) };
-    let external = ch.shared.as_ref().map(|s| s.org_name.clone());
-    let placeholder = if ch.is_direct { format!("Message {}", ch.name) } else if let Some(o) = &external { format!("Message #{} — {o} will see this", ch.name) } else { format!("Message #{}", ch.name) };
+    let external = ch.shared.as_ref().filter(|_| !viewer_is_client()).map(|s| s.org_name.clone());
+    let placeholder = if ch.is_direct { format!("Message {}", ch.name) } else if ch.shared.is_some() && external.is_none() { "Message the team".to_string() } else if let Some(o) = &external { format!("Message #{} — {o} will see this", ch.name) } else { format!("Message #{}", ch.name) };
     let ch2 = ch.clone();
     let ch3 = ch.clone();
     let ch_label2 = ch_name_label.clone();
@@ -811,7 +819,7 @@ fn Chat(p: Page) -> impl IntoView {
                                 <span class="shrink-0 inline-flex items-center gap-1 text-xs leading-[1.3] text-muted tabular-nums" title=format!("Disappearing messages: {}", eu::timer_label(s.timer.get())) data-timer=s.timer.get().to_string()>
                                     <Svg html=ic(ci::CLOCK_FILL, "size-3.5 text-subtle") />{eu::timer_short(s.timer.get())}</span>
                             })}
-                            {ch.shared.is_some().then(|| view! { <span class="tag-warning shrink-0 font-medium leading-[1.3]">"External"</span> })}
+                            {(ch.shared.is_some() && !viewer_is_client()).then(|| view! { <span class="tag-warning shrink-0 font-medium leading-[1.3]">"External"</span> })}
                         </div>
                         <p class="text-xs leading-[1.5] text-muted truncate">
                             {move || header_sub(&ch2, members.with(|m| m.len()), s.file_count.get(), s.panel.get())}
@@ -902,7 +910,7 @@ fn Chat(p: Page) -> impl IntoView {
                     <div class="px-4 sm:px-6 pt-1">
                         <div class="mx-auto w-full max-w-[760px] rounded-xl bg-surface-2 px-3 py-2 flex items-center gap-2" role="note">
                             <Svg html=ic(ci::L_EYE, "size-3.5 shrink-0 text-warning") />
-                            <p class="text-xs leading-[1.5] text-muted">{format!("{org} can see messages and files in this channel. Internal notes belong in #engineering.")}</p>
+                            <p class="text-xs leading-[1.5] text-muted">{format!("{org} can see messages and files in this channel. Keep internal notes in a team channel.")}</p>
                         </div>
                     </div>
                 })}

@@ -295,6 +295,7 @@ fn Shell(children: Children) -> impl IntoView {
             if !m.id.is_empty() { let uid = m.id.clone(); spawn_local(async move { e2ee_ui::boot(&uid).await; }); }
             // The menu's screens, loaded ahead in the background (the client portal loads other data).
             let warm: Vec<&'static str> = if m.role == "CLIENT" { vec![] } else { nav_for(Some(&m)).into_iter().map(|x| x.1).collect() };
+            api::set_no_prefetch(m.role == "CLIENT");
             me.set(Some(m));
             api::warm_screens(warm);
         }
@@ -375,7 +376,7 @@ fn Shell(children: Children) -> impl IntoView {
                     </button>
                     })}
                     <live_ui::Bell />
-                    <A href="/settings" attr:aria-label="Settings" attr:title="Settings" attr:class="hidden sm:grid size-[35px] hit-44 place-items-center rounded-full border transition-colors border-hover bg-surface-2 text-fg hover:border-line-strong">
+                    <A href=move || if me.get().is_some_and(|m| m.role == "CLIENT") { "/account".to_string() } else { "/settings".to_string() } attr:aria-label="Settings" attr:title="Settings" attr:class="hidden sm:grid size-[35px] hit-44 place-items-center rounded-full border transition-colors border-hover bg-surface-2 text-fg hover:border-line-strong">
                         <img src="/brand/icons/settings-fill.svg" alt="" aria-hidden="true" width="16" height="16" class="size-4" />
                     </A>
                     <div class="relative">

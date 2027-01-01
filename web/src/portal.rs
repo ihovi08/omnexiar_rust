@@ -72,7 +72,7 @@ pub fn PortalRedirect() -> impl IntoView {
     let path = window().location().pathname().unwrap_or_default();
     let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
     let to = match parts.as_slice() {
-        ["", "portal", "messages", ..] => "/dashboard".to_string(), // chat isn't in the Rust build
+        ["", "portal", "messages", ..] => "/chat".to_string(),
         ["", "portal", "invoices", id] if crate::pages_shared::id_ok(id, 64) => format!("/invoices/{id}"),
         ["", "portal", "invoices", ..] => "/invoices".to_string(),
         _ => "/dashboard".to_string(),
@@ -159,6 +159,16 @@ const DOWNLOAD: &str = r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><
 fn ClientOverview() -> impl IntoView {
     document().set_title("Overview");
     let (data, error, reload) = load("/api/portal/overview".into());
+    // Reports and notes shared with the client (the Shared page's data): the latest few.
+    let shared = RwSignal::new(Vec::<(String, String, String)>::new());
+    spawn_local(async move {
+        if let Ok(v) = api::get::<Value>("/api/shared").await {
+            let mut rows: Vec<(String, String, String)> = arr(&v, "reports").iter().map(|r| (format!("/shared/reports/{}", s(r, "id")), s(r, "name"), "Report".to_string())).collect();
+            rows.extend(arr(&v, "notes").iter().map(|n| (format!("/shared/notes/{}", s(n, "id")), s(n, "title"), "Note".to_string())));
+            rows.truncate(4);
+            shared.set(rows);
+        }
+    });
     wait(data, error, move |o| {
         let now = js_sys::Date::new_0();
         let h = now.get_hours();
@@ -236,16 +246,9 @@ fn ClientOverview() -> impl IntoView {
             })}
         }.into_any();
         let count = inv["count"].as_u64().unwrap_or(0);
+        // Signing itself is under Needs your input: this card only sums up.
         let sign_body = if to_sign.is_empty() { view! { <p class="text-sm text-muted">"Signed contracts and their sealed PDFs are in Contracts."</p> }.into_any() } else { view! {
-            <ul class="divide-y divide-line">
-                {to_sign.iter().take(4).map(|c| view! {
-                    <li class="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
-                        <Svg html=lucide(SIGNATURE, "size-4 shrink-0 text-brand-text") />
-                        <span class="flex-1 min-w-0 text-sm leading-[1.5] truncate">{s(c, "title")}</span>
-                        <a href=s(c, "href") class="btn-secondary btn-sm shrink-0">"Sign"</a>
-                    </li>
-                }).collect_view()}
-            </ul>
+            <p class="text-sm leading-[1.5] text-muted">{format!("{} waiting for your signature under Needs your input. Signed contracts and their sealed PDFs are in Contracts.", if to_sign.len() == 1 { "1 contract is".to_string() } else { format!("{} contracts are", to_sign.len()) })}</p>
         }.into_any() };
         let co = company.trim_end_matches('.').to_string();
         view! {
@@ -256,9 +259,18 @@ fn ClientOverview() -> impl IntoView {
                     {card("Projects".into(), format!("{n} board{} shared with {org}", if n == 1 { "" } else { "s" }), Some(("/boards", "Boards")), if invoicing { "h-full lg:col-span-2" } else { "h-full" }, proj_body)}
                     {invoicing.then(|| card("Invoices".into(), if count > 0 { format!("{count} open") } else { "Nothing due".into() }, Some(("/invoices", "All invoices")), "h-full", inv_body))}
                 </div>
-                <div class="grid gap-4 row-stretch lg:grid-cols-2">
+                <div class=move || if shared.with(|r| r.is_empty()) { "grid gap-4 row-stretch" } else { "grid gap-4 row-stretch lg:grid-cols-2" }>
                     {card("Contracts".into(), if to_sign.is_empty() { "Nothing to sign".into() } else { format!("{} to sign", to_sign.len()) }, Some(("/contracts", "Contracts")), "h-full", sign_body)}
-                    {card("Recently shared".into(), format!("Notes and reports shared with {org}"), None, "h-full", view! { <p class="text-sm text-muted">"Nothing shared yet."</p> }.into_any())}
+                    {let org = org.clone(); move || (!shared.with(|r| r.is_empty())).then(|| card("Recently shared".into(), format!("Notes and reports shared with {org}"), Some(("/shared", "All shared")), "h-full", view! {
+                        <ul class="divide-y divide-line">
+                            {shared.get().into_iter().map(|(href, title, kind)| view! {
+                                <li class="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+                                    <A href=href attr:class="flex-1 min-w-0 text-sm leading-[1.5] truncate hover:underline">{title}</A>
+                                    <span class="text-xs leading-[1.5] text-muted shrink-0">{kind}</span>
+                                </li>
+                            }).collect_view()}
+                        </ul>
+                    }.into_any()))}
                 </div>
                 {(!updates.is_empty()).then(|| card("Updates".into(), format!("From {co}"), None, "", view! {
                     <ul class="divide-y divide-line">
@@ -280,6 +292,7 @@ fn ClientOverview() -> impl IntoView {
 fn DeliverableActions(id: String, title: String, reload: Callback<()>) -> impl IntoView {
     let pending = RwSignal::new(false);
     let asking = RwSignal::new(false);
+    let confirming = RwSignal::new(false);
     let note = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     let id = StoredValue::new(id);
@@ -294,12 +307,22 @@ fn DeliverableActions(id: String, title: String, reload: Callback<()>) -> impl I
         });
     };
     let desc = format!("Tell the team what should change in “{title}”. They’ll see your note on the task.");
+    let approve_desc = format!("The team will be told you accept “{title}”.");
     view! {
         <div class="flex flex-wrap items-center gap-2">
             <button class="btn-ghost btn-sm" disabled=move || pending.get() on:click=move |_| { error.set(None); asking.set(true); }>"Request changes"</button>
-            <button class="btn-primary btn-sm" disabled=move || pending.get() on:click=move |_| run("approve", json!({}), false)>"Approve"</button>
+            <button class="btn-primary btn-sm" disabled=move || pending.get() on:click=move |_| { error.set(None); confirming.set(true); }>"Approve"</button>
             {move || (!asking.get()).then(|| error.get().map(|e| view! { <p role="alert" class="text-xs leading-[1.5] text-delayed">{e}</p> })).flatten()}
         </div>
+        {move || confirming.get().then(|| { let d = approve_desc.clone(); view! {
+            <Modal title="Approve this deliverable?".to_string() description=d close=Callback::new(move |_| confirming.set(false))>
+                {move || error.get().map(|e| view! { <p role="alert" class="text-xs leading-[1.5] text-delayed">{e}</p> })}
+                <div class="flex justify-end gap-3">
+                    <button type="button" class="btn-ghost btn-sm" on:click=move |_| confirming.set(false)>"Cancel"</button>
+                    <button type="button" class="btn-primary btn-sm" disabled=move || pending.get() on:click=move |_| { confirming.set(false); run("approve", json!({}), false); }>"Approve"</button>
+                </div>
+            </Modal>
+        }})}
         {move || asking.get().then(|| { let desc = desc.clone(); view! {
             <Modal title="Request changes".to_string() description=desc close=Callback::new(move |_| asking.set(false))>
                 <form class="space-y-4" on:submit=move |e| { e.prevent_default(); run("changes", json!({ "note": note.get_untracked() }), true); }>
@@ -308,9 +331,9 @@ fn DeliverableActions(id: String, title: String, reload: Callback<()>) -> impl I
                         <textarea id="note-changes" class="input min-h-28 py-2" maxlength="1000" required prop:value=note on:input=move |e| note.set(event_target_value(&e))></textarea>
                     </div>
                     {move || error.get().map(|e| view! { <p role="alert" class="text-xs leading-[1.5] text-delayed">{e}</p> })}
-                    <div class="flex gap-2">
-                        <button class="btn-primary btn-sm" disabled=move || pending.get() || note.with(|n| n.trim().chars().count() < 3)>"Send to the team"</button>
+                    <div class="flex justify-end gap-3">
                         <button type="button" class="btn-ghost btn-sm" on:click=move |_| asking.set(false)>"Cancel"</button>
+                        <button class="btn-primary btn-sm" disabled=move || pending.get() || note.with(|n| n.trim().chars().count() < 3)>"Send to the team"</button>
                     </div>
                 </form>
             </Modal>
@@ -585,9 +608,10 @@ fn ClientTaskDrawer(task_id: String, close: Callback<()>, changed: Callback<()>)
         });
     };
     view! {
-        <div class="fixed inset-0 z-50 flex justify-end bg-black/60" on:click=move |_| close.run(())>
+        // The same centred dialog as the staff task (task.rs), without motion.
+        <div class="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 max-md:p-0" on:click=move |_| close.run(())>
             <aside tabindex="-1" role="dialog" aria-modal="true" aria-label=move || task.get().flatten().map(|t| s(&t, "title")).unwrap_or_else(|| "Task".into())
-                class="w-full max-w-[980px] h-full bg-surface shadow-2xl flex flex-col outline-none animate-[slide-in-right_.45s_var(--ease-spring)]" on:click=|e| e.stop_propagation()>
+                class="w-full max-w-[980px] h-[min(760px,calc(100dvh-32px))] max-md:h-full rounded-[28px] max-md:rounded-none overflow-hidden bg-surface shadow-2xl flex flex-col outline-none" on:click=|e| e.stop_propagation()>
                 <div class="h-14 shrink-0 px-6 flex items-center gap-3 border-b border-line">
                     <p class="flex-1 min-w-0 truncate text-xs leading-[1.5] text-muted">{move || task.get().flatten().map(|t| format!("{} · created by {}", s(&t, "status"), s(&t, "createdBy"))).unwrap_or_default()}</p>
                     <button class="size-11 grid place-items-center rounded-full hover:bg-surface-2" on:click=move |_| close.run(()) aria-label="Close task">
@@ -595,7 +619,7 @@ fn ClientTaskDrawer(task_id: String, close: Callback<()>, changed: Callback<()>)
                     </button>
                 </div>
                 {move || match task.get() {
-                    None => view! { <div class="p-6"><crate::ui::SkelText lines=4 /></div> }.into_any(),
+                    None => view! { <div class="p-6"></div> }.into_any(),
                     Some(None) => view! { <p class="p-6 text-sm text-muted">"This task isn’t available. It may have been moved or isn’t shared with you."</p> }.into_any(),
                     Some(Some(t)) => {
                         let labels = s(&t, "labels").split(',').map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
@@ -609,7 +633,14 @@ fn ClientTaskDrawer(task_id: String, close: Callback<()>, changed: Callback<()>)
                             <div class="flex-1 min-h-0 flex flex-col md:flex-row">
                                 <div class="flex-1 min-w-0 overflow-y-auto p-6 flex flex-col gap-6">
                                     <h2 class="text-2xl leading-[1.25] font-bold tracking-[-0.12px]">{s(&t, "title")}</h2>
-                                    <p class="rounded-lg bg-progress-bg px-3 py-2 text-xs leading-[1.5] text-brand-soft">"The team updates this task. You can read it and add comments."</p>
+                                    {if b(&t, "waiting") { view! {
+                                        <div class="rounded-lg bg-warning-bg px-3 py-3 flex flex-wrap items-center gap-3">
+                                            <p class="flex-1 min-w-[180px] text-sm leading-[1.5] font-medium text-warning">"Ready for your approval"</p>
+                                            <DeliverableActions id=tid.get_value() title=s(&t, "title") reload=Callback::new(move |_| { load(); changed.run(()); }) />
+                                        </div>
+                                    }.into_any() } else { view! {
+                                        <p class="rounded-lg bg-progress-bg px-3 py-2 text-xs leading-[1.5] text-brand-soft">"The team updates this task. You can read it and add comments."</p>
+                                    }.into_any() }}
                                     <dl class="grid grid-cols-2 gap-x-6 gap-y-5 text-sm leading-[1.5]">
                                         {field("Status", false, s(&t, "status").into_any())}
                                         {field("Assignee", false, match t["assignee"].as_str() { Some(a) => view! { <span class="flex items-center gap-2"><Avatar name=a.to_string() size=24 photo=t["assigneePhoto"].as_str().map(String::from) />{a.to_string()}</span> }.into_any(), None => dash() })}
@@ -695,20 +726,21 @@ fn PortalInvoices() -> impl IntoView {
                 {header("Invoices".into(), s(&d, "intro"))}
                 <div class="grid gap-4 md:grid-cols-2">
                     {stat("Due now · inc VAT", s(&d, "due"), s(&d, "dueSub"), false)}
-                    {stat("Pay by", "Bank transfer".into(), "Reference = invoice number".into(), true)}
+                    {stat("Pay by", "Bank transfer".into(), "Open an invoice for the bank details · reference = invoice number".into(), true)}
                 </div>
                 <section aria-label="Invoices" class="card px-6 py-2">
                     {if rows.is_empty() { view! { <p class="py-4 text-sm leading-[1.5] text-muted">"No invoices yet."</p> }.into_any() } else { view! {
                         <ul class="flex flex-col">
-                            {rows.iter().map(|r| { let id = s(r, "id"); view! {
+                            {rows.iter().map(|r| { let id = s(r, "id"); let num = s(r, "number"); view! {
                                 <li class="flex flex-wrap items-center gap-4 py-4 border-t border-line first:border-t-0">
                                     <Svg html=lucide(RECEIPT, "size-4 shrink-0 text-subtle") />
                                     <div class="flex-1 min-w-[200px] flex flex-col gap-1 leading-[1.5]">
-                                        <span class="text-sm">{s(r, "number")}" · "<span class="tabular-nums">{s(r, "amount")}</span></span>
+                                        <span class="text-sm"><A href=format!("/invoices/{id}") attr:class="font-semibold hover:underline">{num.clone()}</A>" · "<span class="tabular-nums">{s(r, "amount")}</span></span>
                                         {(!s(r, "what").is_empty()).then(|| view! { <span class="text-xs text-muted">{s(r, "what")}</span> })}
                                     </div>
                                     <div class="flex items-center gap-2 shrink-0">
                                         <span class=s(r, "tag")>{s(r, "label")}</span>
+                                        {let pay = format!("/invoices/{id}"); (!b(r, "paid")).then(move || view! { <A href=pay attr:class="btn-secondary btn-sm">"How to pay"</A> })}
                                         <a href=format!("/api/portal/invoices/{id}/pdf") class="size-11 grid place-items-center rounded-full text-muted hover:text-fg hover:bg-surface-2" aria-label=format!("Download {} (PDF)", s(r, "number")) title="Download PDF">
                                             <Svg html=lucide(DOWNLOAD, "size-4") />
                                         </a>
@@ -758,7 +790,7 @@ fn ClientContracts() -> impl IntoView {
             <div class="page space-y-8">
                 {header("Contracts".into(), s(&d, "intro"))}
                 {section("To sign", "client-contracts-to-sign", n, "Nothing to sign right now.", a)}
-                {section("Signed", "client-contracts-signed", 0, "No signed contracts yet.", r)}
+                {section("Other contracts", "client-contracts-signed", 0, "No other contracts yet.", r)}
             </div>
         }.into_any()
     })
