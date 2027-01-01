@@ -473,6 +473,20 @@ pub async fn upload_backup() -> Result<(), String> {
     Ok(())
 }
 
+/// A new recovery key: 24 characters from a 32-letter alphabet (120 bits), in groups of four. It takes the place of
+/// a passphrase: the key backup is wrapped with it the same way.
+pub fn new_recovery_key() -> String {
+    const ABC: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let raw: Vec<char> = js::random(24).iter().map(|b| ABC[(*b as usize) % 32] as char).collect();
+    raw.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-")
+}
+
+/// What someone typed, as a recovery key (any case, spaces or dashes), when it has a key's shape.
+pub fn normalize_key(typed: &str) -> Option<String> {
+    let raw: Vec<char> = typed.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
+    (raw.len() == 24).then(|| raw.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-"))
+}
+
 pub fn passphrase_problem(p: &str) -> Option<String> {
     if p.chars().count() < MIN_PASSPHRASE { return Some(format!("Use at least {MIN_PASSPHRASE} characters.")); }
     None
@@ -508,9 +522,17 @@ pub async fn restore(user: &str, pass: &str) -> Result<(), String> {
     let r: Value = api::get("/api/e2ee/backup").await.map_err(err)?;
     let blob: Backup = serde_json::from_str(r["data"].as_str().unwrap_or_default()).map_err(|_| "The key backup is damaged.".to_string())?;
     let salt = base64_decode(&blob.salt).map_err(|_| "The key backup is damaged.".to_string())?;
-    let pk = js::pbkdf2(pass, &salt, blob.iter).await.map_err(jerr)?;
-    let wrong = || "That passphrase didn't work. Check it and try again.".to_string();
-    let backup_key = js::aes_open(&pk, &base64_decode(&blob.wkey).map_err(|_| wrong())?).await.map_err(|_| wrong())?;
+    let wrong = || "That recovery key didn't work. Check it and try again.".to_string();
+    let wkey = base64_decode(&blob.wkey).map_err(|_| wrong())?;
+    // A recovery key typed in any case or spacing, or a passphrase set before recovery keys, exactly as typed.
+    let mut tries = vec![pass.to_string()];
+    if let Some(k) = normalize_key(pass).filter(|k| k != pass) { tries.insert(0, k); }
+    let mut backup_key = None;
+    for t in tries {
+        let pk = js::pbkdf2(&t, &salt, blob.iter).await.map_err(jerr)?;
+        if let Ok(k) = js::aes_open(&pk, &wkey).await { backup_key = Some(k); break; }
+    }
+    let backup_key = backup_key.ok_or_else(wrong)?;
     let k = js::aes_import(&backup_key).await.map_err(jerr)?;
     let plain = js::aes_open(&k, &base64_decode(&blob.ct).map_err(|_| wrong())?).await.map_err(|_| wrong())?;
     let p: BackupPayload = serde_json::from_slice(&plain).map_err(|_| "The key backup is damaged.".to_string())?;

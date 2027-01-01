@@ -164,7 +164,7 @@ pub fn TodayPhone(o: Value) -> impl IntoView {
                     }
                 })}
             </section>
-            {if no_boards { no_projects().into_any() } else {
+            {if no_boards { team.then(no_projects).into_any() } else {
                 let o = o2.clone();
                 view! {
                     {my_work(&o["myWork"])}
@@ -553,7 +553,8 @@ fn bars_of(b: &Value, short: bool) -> Vec<(String, f64, String)> {
     }).collect()
 }
 
-/// Figma "Empty — no projects".
+/// Figma "Empty — no projects": only for people who run boards. Everyone else already sees "Up next" say that
+/// nothing is assigned to them.
 fn no_projects() -> impl IntoView {
     view! {
         <section class=format!("{CARD} px-6 py-8 flex flex-col items-center text-center gap-3") aria-label="No projects yet">

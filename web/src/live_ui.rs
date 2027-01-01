@@ -182,6 +182,7 @@ pub fn Bell() -> impl IntoView {
     let unread = RwSignal::new(0i64);
     let all = RwSignal::new(false);
     let root = NodeRef::<leptos::html::Div>::new();
+    let sheet = NodeRef::<leptos::html::Div>::new();
     let navigate = StoredValue::new_local(use_navigate());
     let go = move |href: String| {
         if navigate.try_with_value(|f| f(&href, Default::default())).is_none() { let _ = window().location().set_href(&href); }
@@ -222,7 +223,9 @@ pub fn Bell() -> impl IntoView {
     // Close on a click outside or Escape.
     let down = window_event_listener(leptos::ev::mousedown, move |e| {
         if !open.get_untracked() { return; }
-        let inside = root.get_untracked().zip(e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok())).is_some_and(|(r, n)| r.contains(Some(&n)));
+        let target = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+        let within = |r: Option<web_sys::HtmlDivElement>| r.zip(target.clone()).is_some_and(|(r, n)| r.contains(Some(&n)));
+        let inside = within(root.get_untracked()) || within(sheet.get_untracked());
         if !inside { open.set(false); }
     });
     let key = window_event_listener(leptos::ev::keydown, move |e| { if e.key() == "Escape" { open.set(false); } });
@@ -246,31 +249,10 @@ pub fn Bell() -> impl IntoView {
         go(n.href.clone());
     };
 
-    view! {
-        <div class="relative" node_ref=root>
-            <button on:click=move |_| open.update(|o| *o = !*o)
-                aria-label=move || { let n = unread.get(); if n > 0 { format!("Notifications, {n} unread") } else { "Notifications".into() } }
-                aria-expanded=move || open.get().to_string()
-                class=move || if open.get() {
-                    "hit-44 size-[35px] grid place-items-center rounded-full border transition-colors border-brand bg-brand text-white hover:bg-brand-600"
-                } else {
-                    "hit-44 size-[35px] grid place-items-center rounded-full border transition-colors border-hover bg-surface-2 text-fg hover:border-line-strong"
-                }>
-                <img src="/brand/icons/bell-fill.svg" alt="" aria-hidden="true" width="16" height="16" class="size-4" />
-                <Show when=move || { unread.get() > 0 }>
-                    <span class="absolute top-[9px] right-[10px] size-2 rounded-full bg-delayed"></span>
-                </Show>
-            </button>
-            <Show when=move || open.get()>
-                <div class="pop-in absolute right-0 top-[51px] z-50 w-[min(400px,calc(100vw-1.5rem))] rounded-xl bg-surface border border-line shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45)] overflow-hidden animate-[fade-in_.25s_ease-out]" role="dialog" aria-label="Notifications">
-                    <div class="flex items-center gap-2 pl-4 pr-2 h-[47px] border-b border-line">
-                        <h2 class="text-base leading-[1.4] font-semibold flex-1">"Notifications"</h2>
-                        <button class="h-11 px-2 text-xs leading-[1.3] font-medium text-brand-text hover:underline disabled:text-faint disabled:no-underline"
-                            disabled=move || unread.get() == 0 on:click=mark_all>"Mark all read"</button>
-                    </div>
-                    <ul class="max-h-[60vh] overflow-y-auto divide-y divide-line">
+    let list = move || view! {
+                    <ul class="max-md:flex-1 max-h-[60vh] max-md:max-h-none overflow-y-auto">
                         {move || match items.get() {
-                            None => view! { <li><crate::ui::Loader min_h="180px" /></li> }.into_any(),
+                            None => view! { <li class="px-4 py-6 text-sm text-muted">"Loading notifications…"</li> }.into_any(),
                             Some(list) if list.is_empty() => view! {
                                 <li class="px-6 pb-6">
                                     <div>
@@ -285,11 +267,11 @@ pub fn Bell() -> impl IntoView {
                             Some(list) => {
                                 let shown: Vec<Item> = if all.get() { list } else { list.into_iter().take(6).collect() };
                                 shown.into_iter().map(|n| {
-                                    let row = if n.read { "w-full text-left px-4 py-3 flex items-start gap-3 hover:bg-surface-2" } else { "w-full text-left px-4 py-3 flex items-start gap-3 bg-brand-subtle hover:bg-surface-2" };
+                                    let row = if n.read { "w-full text-left px-4 py-3 flex items-start gap-3 hover:bg-surface-2 group-even:bg-surface-2/50" } else { "w-full text-left px-4 py-3 flex items-start gap-3 bg-brand-subtle hover:bg-surface-2" };
                                     let text = if n.read { "block text-sm leading-[1.5] text-muted" } else { "block text-sm leading-[1.5] text-fg" };
                                     let item = n.clone();
                                     view! {
-                                        <li>
+                                        <li class="group">
                                             <button class=row title=n.body.clone().unwrap_or_default() on:click=move |_| open_item(item.clone())>
                                                 {match n.actor_name.clone() {
                                                     Some(a) => view! { <crate::Avatar name=a size=32 /> }.into_any(),
@@ -309,10 +291,51 @@ pub fn Bell() -> impl IntoView {
                     </ul>
                     <Show when=move || items.with(|l| l.as_ref().map(|l| l.len()).unwrap_or(0) > 6)>
                         <button on:click=move |_| all.update(|a| *a = !*a)
-                            class="w-full h-11 border-t border-line text-xs leading-[1.3] font-medium text-muted hover:text-fg hover:underline">
+                            class="w-full h-11 shrink-0 text-xs leading-[1.3] font-medium text-muted hover:text-fg hover:underline">
                             {move || if all.get() { "Show fewer" } else { "View all" }}
                         </button>
                     </Show>
+    };
+    let header = move || view! {
+        <h2 class="text-base leading-[1.4] font-semibold flex-1">"Notifications"</h2>
+        <button class="h-11 px-2 text-xs leading-[1.3] font-medium text-brand-text hover:underline disabled:text-faint disabled:no-underline"
+            disabled=move || unread.get() == 0 on:click=mark_all>"Mark all read"</button>
+    };
+    view! {
+        // Phones: the header holding the bell is hidden, so the inbox opens as a full screen of its own.
+        <Show when=move || open.get()>
+            <leptos::portal::Portal>
+                <div node_ref=sheet class="md:hidden fixed inset-0 z-[80] bg-surface flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]" role="dialog" aria-modal="true" aria-label="Notifications">
+                    <div class="flex items-center gap-2 pl-4 pr-2 h-14 shrink-0">
+                        {header()}
+                        <button class="size-11 grid place-items-center rounded-full hover:bg-surface-2" aria-label="Close notifications" on:click=move |_| open.set(false)>
+                            <Svg html=ui::lucide(ui::lucide::X, "size-5") />
+                        </button>
+                    </div>
+                    {list()}
+                </div>
+            </leptos::portal::Portal>
+        </Show>
+        <div class="relative" node_ref=root>
+            <button on:click=move |_| open.update(|o| *o = !*o)
+                aria-label=move || { let n = unread.get(); if n > 0 { format!("Notifications, {n} unread") } else { "Notifications".into() } }
+                aria-expanded=move || open.get().to_string()
+                class=move || if open.get() {
+                    "hit-44 size-[35px] grid place-items-center rounded-full border transition-colors border-brand bg-brand text-white hover:bg-brand-600"
+                } else {
+                    "hit-44 size-[35px] grid place-items-center rounded-full border transition-colors border-hover bg-surface-2 text-fg hover:border-line-strong"
+                }>
+                <img src="/brand/icons/bell-fill.svg" alt="" aria-hidden="true" width="16" height="16" class="size-4" />
+                <Show when=move || { unread.get() > 0 }>
+                    <span class="absolute top-[9px] right-[10px] size-2 rounded-full bg-delayed"></span>
+                </Show>
+            </button>
+            <Show when=move || open.get()>
+                <div class="max-md:hidden absolute right-0 top-[51px] z-50 w-[min(400px,calc(100vw-1.5rem))] rounded-xl bg-surface shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45)] overflow-hidden" role="dialog" aria-label="Notifications">
+                    <div class="flex items-center gap-2 pl-4 pr-2 h-[47px]">
+                        {header()}
+                    </div>
+                    {list()}
                 </div>
             </Show>
         </div>

@@ -51,11 +51,65 @@ pub fn Layout() -> impl IntoView {
     TOASTS.with(|c| c.set(Some(ui::toasts())));
     let nav = NavData(api::resource("/api/settings/nav"));
     provide_context(nav);
+    // Phones have no room for the sidebar: /settings is a list of the pages, and each page has a way back to it.
+    let phone = crate::mobile_shell::use_phone();
+    let path = use_location().pathname;
+    let query = use_query_map();
+    let index = move || phone.get() && path.get() == "/settings" && query.with(|q| q.get("view").is_none());
     view! {
         <div class="mx-auto w-full max-w-[1080px] px-4 md:px-6 xl:px-0 pt-4 md:pt-12 pb-20 max-md:pb-6 flex flex-col lg:flex-row gap-8 items-start">
             <SettingsNav />
-            <div class=format!("flex-1 min-w-0 w-full lg:max-w-[800px] flex flex-col gap-10 max-md:gap-4 {PHONE_FIELDS}")><Outlet /></div>
+            <div class=format!("flex-1 min-w-0 w-full lg:max-w-[800px] flex flex-col gap-10 max-md:gap-4 {PHONE_FIELDS}")>
+                {move || (phone.get() && !index()).then(|| view! {
+                    <A href="/settings" attr:class="md:hidden self-start -ml-2 flex items-center gap-1 h-11 pr-3 pl-1 rounded-full text-sm leading-[1.5] font-medium text-muted hover:text-fg">
+                        <Svg html=ui::lucide(lucide::CHEVRON_LEFT, "size-5") />"Settings"
+                    </A>
+                })}
+                // The router only finishes a move once the matched page is drawn, so the page stays mounted (hidden)
+                // under the phone list.
+                <Show when=index><PhoneIndex /></Show>
+                <div class=move || if index() { "hidden" } else { "contents" }><Outlet /></div>
+            </div>
         </div>
+    }
+}
+
+/// Settings on a phone: every page as a 48px row, grouped like the desktop sidebar.
+#[component]
+fn PhoneIndex() -> impl IntoView {
+    let nav = expect_context::<NavData>();
+    let data = Memo::new(move |_| nav.0.get().and_then(|r| r.ok()).unwrap_or(Value::Null));
+    let admin = move || data.with(|d| b(d, "admin"));
+    let row = |href: &'static str, label: &'static str, ic: (&'static str, &'static str), badge: Option<String>| view! {
+        <li class="even:bg-surface-2/50">
+            <A href=href attr:class="flex items-center gap-3 min-h-12 px-4 text-[15px] leading-[1.5]">
+                <Svg html=icon(ic, "size-4 shrink-0 text-brand-text") />
+                <span class="flex-1 min-w-0 truncate">{label}</span>
+                {badge.map(|t| view! { <span class="tag-progress font-medium leading-[1.3]">{t}</span> })}
+                <Svg html=ui::lucide(lucide::CHEVRON_RIGHT, "size-4 shrink-0 text-faint") />
+            </A>
+        </li>
+    };
+    let group = |title: &'static str, rows: Vec<AnyView>| view! {
+        <section class="flex flex-col gap-2">
+            <h2 class="px-1 text-xs leading-[1.3] font-semibold text-faint">{title}</h2>
+            <ul class="card overflow-hidden">{rows}</ul>
+        </section>
+    };
+    view! {
+        <h1 class="h1 tracking-[-0.32px]">"Settings"</h1>
+        {move || {
+            let setup = data.with(|d| d["setup"].is_object().then(|| format!("{} of {}", d["setup"]["done"], d["setup"]["total"])));
+            let you: Vec<AnyView> = YOU.iter().map(|i| row(if i.href == "/settings" { "/settings?view=account" } else { i.href }, i.label, i.icon, None).into_any()).collect();
+            view! {
+                {(admin() && setup.is_some()).then(|| group("Get started", vec![row(SETUP.href, SETUP.label, SETUP.icon, setup.clone()).into_any()]))}
+                {group("You", you)}
+                {admin().then(|| group("Workspace", WORKSPACE.iter().map(|i| row(i.href, i.label, i.icon, None).into_any()).collect()))}
+                {group("Support", vec![view! {
+                    <li><A href="/help" attr:class="flex items-center gap-3 min-h-12 px-4 text-[15px] leading-[1.5]"><span class="flex-1">"Help & docs"</span><Svg html=ui::lucide(lucide::CHEVRON_RIGHT, "size-4 shrink-0 text-faint") /></A></li>
+                }.into_any()])}
+            }
+        }}
     }
 }
 
@@ -354,6 +408,10 @@ fn account_page(d: Value, data: LocalResource<Result<Value, api::ApiErr>>, enfor
     let last = d["lastLoginAt"].as_str().map(d_mmm_y_hm);
     let company = d["company"].clone();
     let pw = d["passwordChangedAt"].as_str().map(|t| format!("Last changed {} ago", distance_strict(t))).unwrap_or_else(|| "Never changed".into());
+    // The phone Account sheet links straight to the sign-in section: scroll there once the page is drawn.
+    set_timeout(|| if window().location().hash().ok().as_deref() == Some("#sign-in") {
+        if let Some(el) = document().get_element_by_id("sign-in") { el.scroll_into_view(); }
+    }, std::time::Duration::from_millis(60));
     view! {
         {header("Account & security", sub.into_any(), None)}
         <div class=PAIR>
@@ -361,7 +419,7 @@ fn account_page(d: Value, data: LocalResource<Result<Value, api::ApiErr>>, enfor
             {if admin { company_card(&company, data).into_any() } else { company_read_only(&company).into_any() }}
         </div>
         {clocks_card(s(&company, "timezone"), d["clocks"].as_array().cloned().unwrap_or_default().iter().filter_map(|z| z.as_str().map(String::from)).collect(), admin)}
-        {Sec::new("Sign-in & security").list().render(view! {
+        {Sec::new("Sign-in & security").id("sign-in").list().render(view! {
             {password_row(pw)}
             {two_factor_row(b(&d, "totpEnabled"), b(&d, "mfaRequired"), d["recoveryLeft"].as_i64().unwrap_or(0), data,
                 Enforce { on: enforce_q || b(&d, "mfaSetupRequired"), role_word: role_word.clone(), auto })}

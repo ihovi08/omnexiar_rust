@@ -292,90 +292,221 @@ pub fn notice_row(n: &Notice, me: &str) -> impl IntoView {
     }
 }
 
-// ───────────── The passphrase dialog ─────────────
+// ───────────── The recovery key dialog ─────────────
 
-/// Set up (first time), restore (new or cleared browser) or start over. Shown in the chat until encryption is ready.
+/// Downloads `text` as a small text file.
+fn download_text(name: &str, text: &str) {
+    use wasm_bindgen::JsCast;
+    let doc = document();
+    let Ok(a) = doc.create_element("a") else { return };
+    let href = format!("data:text/plain;charset=utf-8,{}", js_sys::encode_uri_component(text));
+    let _ = a.set_attribute("href", &href);
+    let _ = a.set_attribute("download", name);
+    if let Ok(a) = a.dyn_into::<web_sys::HtmlElement>() { a.click(); }
+}
+
+/// Copies `text` to the clipboard (where the browser allows it).
+fn copy_text(text: &str) -> bool {
+    use wasm_bindgen::{JsCast, JsValue};
+    let get = |o: &JsValue, k: &str| js_sys::Reflect::get(o, &JsValue::from_str(k)).unwrap_or(JsValue::UNDEFINED);
+    let nav = get(&window().into(), "navigator");
+    let clip = get(&nav, "clipboard");
+    match get(&clip, "writeText").dyn_into::<js_sys::Function>() { Ok(f) => f.call1(&clip, &JsValue::from_str(text)).is_ok(), Err(_) => false }
+}
+
+/// The recovery key, shown once: copy, download, and confirm it's saved before closing.
+#[component]
+fn KeyReveal(key: String, done: Callback<()>) -> impl IntoView {
+    let t = toasts();
+    let saved = RwSignal::new(false);
+    let key = StoredValue::new(key);
+    view! {
+        <div class="space-y-4" data-e2ee-key="">
+            <p class="text-sm leading-[1.5] text-muted">"This is your recovery key. You need it to read your chats on another device or after clearing this browser. It’s shown only once and nobody can recover it for you."</p>
+            <p class="rounded-lg bg-surface-2 px-4 py-3 font-mono text-base leading-[1.6] tracking-wider text-fg text-center select-all break-all" aria-label="Recovery key" data-recovery-key=key.get_value()>{key.get_value()}</p>
+            <div class="flex flex-wrap gap-2">
+                <button type="button" class="btn-secondary btn-sm" on:click=move |_| if copy_text(&key.get_value()) { t.success("Recovery key copied."); } else { t.error("Couldn’t copy. Select the key and copy it."); }>"Copy"</button>
+                <button type="button" class="btn-secondary btn-sm" on:click=move |_| download_text("omnexiar-recovery-key.txt", &format!("Omnexiar chat recovery key\n\n{}\n\nKeep this somewhere safe, such as a password manager. You need it to read your chats on a new device.\n", key.get_value()))>"Download"</button>
+            </div>
+            <label class="flex items-start gap-2 text-sm leading-[1.5] cursor-pointer">
+                <input type="checkbox" class="mt-1 size-4 accent-brand" prop:checked=saved on:change=move |e| saved.set(event_target_checked(&e)) />
+                <span>"I’ve saved my recovery key somewhere safe"</span>
+            </label>
+            <div class="flex justify-end">
+                <button type="button" class="btn-primary btn-sm" disabled=move || !saved.get() on:click=move |_| done.run(())>"Done"</button>
+            </div>
+        </div>
+    }
+}
+
+/// Makes a new recovery key for the keys in this browser, backs them up with it and shows it once.
+/// `replaces`: a key or passphrase exists already and stops working.
+#[component]
+fn NewKey(replaces: bool, done: Callback<()>) -> impl IntoView {
+    let key = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let make = move || {
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            let k = e2ee::new_recovery_key();
+            match e2ee::change_passphrase(&k).await {
+                Ok(()) => { keys().try_update(|n| *n += 1); key.try_set(Some(k)); }
+                Err(e) => { error.try_set(Some(e)); }
+            }
+            busy.try_set(false);
+        });
+    };
+    if !replaces { make(); }
+    view! {
+        {move || match key.get() {
+            Some(k) => view! { <KeyReveal key=k done=done /> }.into_any(),
+            None if replaces && !busy.get() => view! {
+                <div class="space-y-4">
+                    <p class="text-sm leading-[1.5] text-muted">"A new recovery key replaces your current one. The old key (or passphrase) stops working."</p>
+                    {move || error.get().map(|e| view! { <p class="text-xs leading-[1.5] text-delayed" role="alert">{e}</p> })}
+                    <div class="flex justify-end gap-3">
+                        <button type="button" class="btn-ghost btn-sm" on:click=move |_| done.run(())>"Cancel"</button>
+                        <button type="button" class="btn-primary btn-sm" on:click=move |_| make()>"Create new key"</button>
+                    </div>
+                </div>
+            }.into_any(),
+            None => view! {
+                <div class="space-y-3">
+                    <p class="text-sm leading-[1.5] text-muted">{move || if busy.get() { "Creating your recovery key…" } else { "" }}</p>
+                    {move || error.get().map(|e| view! { <p class="text-xs leading-[1.5] text-delayed" role="alert">{e}</p> })}
+                    {move || error.get().is_some().then(|| view! { <div class="flex justify-end gap-3"><button type="button" class="btn-ghost btn-sm" on:click=move |_| done.run(())>"Close"</button><button type="button" class="btn-primary btn-sm" on:click=move |_| make()>"Try again"</button></div> })}
+                </div>
+            }.into_any(),
+        }}
+    }
+}
+
+/// Set up (first time), restore (new or cleared browser) or start over. Shown in the chat until encryption is ready,
+/// and after setting up until the new recovery key has been saved.
 #[component]
 pub fn Gate(me: String) -> impl IntoView {
-    let pass = RwSignal::new(String::new());
-    let pass2 = RwSignal::new(String::new());
+    let typed = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let fresh = RwSignal::new(false);
+    let reveal = RwSignal::new(None::<String>);
     let me = StoredValue::new(me);
     let t = toasts();
     let st = Memo::new(move |_| status());
-    let shown = move || gate().get() && matches!(st.get(), Status::NeedsSetup | Status::NeedsRestore | Status::Unsupported(_));
-    let submit = move || {
+    let shown = move || reveal.get().is_some() || (gate().get() && matches!(st.get(), Status::NeedsSetup | Status::NeedsRestore | Status::Unsupported(_)));
+    // New keys for this browser, backed up with a new recovery key that is then shown once.
+    let create = move || {
         if busy.get_untracked() { return; }
-        let (p, p2) = (pass.get_untracked(), pass2.get_untracked());
-        let setup = st.get_untracked() == Status::NeedsSetup || fresh.get_untracked();
-        if setup && p != p2 { error.set(Some("The passphrases don’t match.".into())); return; }
-        if setup { if let Some(e) = e2ee::passphrase_problem(&p) { error.set(Some(e)); return; } }
         busy.set(true);
         error.set(None);
-        let reset = fresh.get_untracked();
+        let reset = fresh.get_untracked() || st.get_untracked() == Status::NeedsRestore;
         spawn_local(async move {
-            let uid = me.get_value();
-            let r = if setup { e2ee::setup(&uid, &p, reset).await } else { e2ee::restore(&uid, &p).await };
+            let k = e2ee::new_recovery_key();
+            let r = e2ee::setup(&me.get_value(), &k, reset).await;
             busy.try_set(false);
             match r {
-                Ok(()) => { pass.try_set(String::new()); pass2.try_set(String::new()); keys().try_update(|n| *n += 1); t.success(if setup { "End-to-end encryption is on." } else { "Your messages are restored." }); }
+                Ok(()) => { fresh.try_set(false); keys().try_update(|n| *n += 1); reveal.try_set(Some(k)); }
                 Err(e) => { error.try_set(Some(e)); }
             }
         });
     };
-    let field = |label: &'static str, id: &'static str, v: RwSignal<String>, auto: &'static str| view! {
-        <label class="block space-y-1.5" for=id>
-            <span class="block text-xs leading-[1.5] text-muted">{label}</span>
-            <input id=id type="password" class="input" autocomplete=auto prop:value=v on:input=move |e| v.set(event_target_value(&e)) />
-        </label>
+    let restore = move || {
+        if busy.get_untracked() { return; }
+        let k = typed.get_untracked();
+        if k.trim().is_empty() { error.set(Some("Enter your recovery key.".into())); return; }
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            let r = e2ee::restore(&me.get_value(), k.trim()).await;
+            busy.try_set(false);
+            match r {
+                Ok(()) => { typed.try_set(String::new()); keys().try_update(|n| *n += 1); t.success("Your messages are restored."); }
+                Err(e) => { error.try_set(Some(e)); }
+            }
+        });
     };
+    let note = |text: &'static str| view! {
+        <div class="flex items-start gap-3 rounded-lg bg-brand-subtle px-3 py-2.5">
+            <Svg html=ic(ci::L_LOCK, "size-4 shrink-0 mt-0.5 text-brand-text") />
+            <p class="text-xs leading-[1.5] text-muted">{text}</p>
+        </div>
+    };
+    let buttons = "flex flex-wrap items-center gap-2 pt-1 max-sm:flex-col-reverse max-sm:items-stretch";
     view! {
         <Show when=shown>
             {move || {
-                let s = st.get();
-                let setup = s == Status::NeedsSetup || fresh.get();
-                let title = match (&s, fresh.get()) { (Status::Unsupported(_), _) => "Encryption isn’t available here", (_, true) => "Start over with new keys", (Status::NeedsSetup, _) => "Turn on end-to-end encryption", _ => "Restore your messages" };
-                view! {
-                    <Modal title=title.to_string() size="480" close=Callback::new(move |_| not_now())>
-                        {match s.clone() {
-                            Status::Unsupported(why) => view! {
-                                <p class="text-sm leading-[1.5] text-muted">{why}</p>
-                                <p class="text-sm leading-[1.5] text-muted mt-2">"Open Omnexiar in a regular (not private) window of a current browser to read and send messages."</p>
-                            }.into_any(),
-                            _ => view! {
-                                <form class="space-y-4" on:submit=move |e| { e.prevent_default(); submit(); } data-e2ee-gate=if setup { "setup" } else { "restore" }>
-                                    <div class="flex items-start gap-3 rounded-lg bg-brand-subtle px-3 py-2.5">
-                                        <Svg html=ic(ci::L_LOCK, "size-4 shrink-0 mt-0.5 text-brand-text") />
-                                        <p class="text-xs leading-[1.5] text-muted">{if fresh.get() {
-                                            "New keys replace your old ones. Messages sent before now can’t be read again, and everyone in your chats sees that your security keys changed."
-                                        } else if setup {
-                                            "Only the people in a chat can read its messages and files: they’re encrypted on this device. Choose a recovery passphrase. You need it to read your messages on another device or after clearing this browser. Nobody can reset it for you, so keep it somewhere safe."
-                                        } else {
-                                            "This browser doesn’t have your encryption keys yet. Enter your recovery passphrase to read your messages here."
-                                        }}</p>
-                                    </div>
-                                    {(!setup && !e2ee::server_backup()).then(|| view! {
-                                        <p class="text-xs leading-[1.5] text-warning" role="alert">"You haven’t set a recovery passphrase yet, so there’s no key backup to restore. Set one in the browser where you first used chat, then restore here. Or start over with new keys."</p>
-                                    })}
-                                    {(setup || e2ee::server_backup()).then(|| field(if setup { "Recovery passphrase" } else { "Your recovery passphrase" }, "e2ee-pass", pass, if setup { "new-password" } else { "current-password" }))}
-                                    {setup.then(|| field("Type it again", "e2ee-pass2", pass2, "new-password"))}
-                                    {move || error.get().map(|e| view! { <p class="text-xs leading-[1.5] text-delayed" role="alert">{e}</p> })}
-                                    <div class="flex flex-wrap items-center gap-2 pt-1 max-sm:flex-col-reverse max-sm:items-stretch">
-                                        {(!setup).then(|| view! { <button type="button" class="btn-ghost btn-sm" on:click=move |_| { fresh.set(true); error.set(None); }>"Forgot it? Start over"</button> })}
-                                        {(fresh.get()).then(|| view! { <button type="button" class="btn-ghost btn-sm" on:click=move |_| { fresh.set(false); error.set(None); }>"Back"</button> })}
-                                        <span class="flex-1 max-sm:hidden"></span>
-                                        <button type="button" class="btn-ghost btn-sm" on:click=move |_| not_now()>"Not now"</button>
-                                        <button type="submit" class="btn-primary btn-sm" disabled=move || busy.get() || (!setup && !e2ee::server_backup())>
-                                            {move || if busy.get() { "Working…" } else if fresh.get() { "Replace my keys" } else if setup { "Turn on encryption" } else { "Restore" }}
-                                        </button>
-                                    </div>
-                                </form>
-                            }.into_any(),
-                        }}
-                    </Modal>
+                if let Some(k) = reveal.get() {
+                    return view! {
+                        <Modal title="Save your recovery key".to_string() size="480" close=Callback::new(move |_| {})>
+                            <KeyReveal key=k done=Callback::new(move |_| { reveal.set(None); t.success("End-to-end encryption is on."); }) />
+                        </Modal>
+                    }.into_any();
                 }
+                let s = st.get();
+                let backup = e2ee::server_backup();
+                let title = match (&s, fresh.get()) {
+                    (Status::Unsupported(_), _) => "Encryption isn’t available here",
+                    (_, true) => "Start over with new keys",
+                    (Status::NeedsSetup, _) => "Turn on end-to-end encryption",
+                    _ if backup => "Restore your messages",
+                    _ => "Your keys are in another browser",
+                };
+                let body = match (s.clone(), fresh.get()) {
+                    (Status::Unsupported(why), _) => view! {
+                        <p class="text-sm leading-[1.5] text-muted">{why}</p>
+                        <p class="text-sm leading-[1.5] text-muted mt-2">"Open Omnexiar in a regular (not private) window of a current browser to read and send messages."</p>
+                    }.into_any(),
+                    // First time, or starting over: one button, then the recovery key.
+                    (st2, f) if f || st2 == Status::NeedsSetup => view! {
+                        <div class="space-y-4" data-e2ee-gate="setup">
+                            {if f { note("New keys replace your old ones. Messages sent before now can’t be read on this browser, and everyone in your chats sees that your security keys changed.") }
+                             else { note("Only the people in a chat can read its messages and files: they’re encrypted on this device. Next you get a recovery key to read them on other devices.") }}
+                            {move || error.get().map(|e| view! { <p class="text-xs leading-[1.5] text-delayed" role="alert">{e}</p> })}
+                            <div class=buttons>
+                                {f.then(|| view! { <button type="button" class="btn-ghost btn-sm" on:click=move |_| { fresh.set(false); error.set(None); }>"Back"</button> })}
+                                <span class="flex-1 max-sm:hidden"></span>
+                                <button type="button" class="btn-ghost btn-sm" on:click=move |_| not_now()>"Not now"</button>
+                                <button type="button" class="btn-primary btn-sm" disabled=move || busy.get() on:click=move |_| create()>
+                                    {move || if busy.get() { "Working…" } else if f { "Replace my keys" } else { "Turn on encryption" }}
+                                </button>
+                            </div>
+                        </div>
+                    }.into_any(),
+                    // A backup exists: the recovery key (or an earlier passphrase) opens it.
+                    _ if backup => view! {
+                        <form class="space-y-4" on:submit=move |e| { e.prevent_default(); restore(); } data-e2ee-gate="restore">
+                            {note("This browser doesn’t have your encryption keys yet. Enter the recovery key you saved to read your messages here.")}
+                            <label class="block space-y-1.5" for="e2ee-key">
+                                <span class="block text-xs leading-[1.5] text-muted">"Recovery key"</span>
+                                <input id="e2ee-key" type="text" class="input font-mono tracking-wider" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+                                    prop:value=typed on:input=move |e| typed.set(event_target_value(&e)) />
+                                <span class="block text-xs leading-[1.5] text-faint">"Set a recovery passphrase before? Enter it here instead."</span>
+                            </label>
+                            {move || error.get().map(|e| view! { <p class="text-xs leading-[1.5] text-delayed" role="alert">{e}</p> })}
+                            <div class=buttons>
+                                <button type="button" class="btn-ghost btn-sm" on:click=move |_| { fresh.set(true); error.set(None); }>"Lost it? Start over"</button>
+                                <span class="flex-1 max-sm:hidden"></span>
+                                <button type="button" class="btn-ghost btn-sm" on:click=move |_| not_now()>"Not now"</button>
+                                <button type="submit" class="btn-primary btn-sm" disabled=move || busy.get()>{move || if busy.get() { "Working…" } else { "Restore" }}</button>
+                            </div>
+                        </form>
+                    }.into_any(),
+                    // Keys exist only in another browser and were never backed up.
+                    _ => view! {
+                        <div class="space-y-4" data-e2ee-gate="elsewhere">
+                            {note("Your encryption keys are only in the browser where you first used chat, and they haven’t been backed up yet. Open chat there and save your recovery key, then enter it here.")}
+                            <p class="text-xs leading-[1.5] text-muted">"No access to that browser? Start over here. Messages sent before now can’t be read on this browser."</p>
+                            <div class=buttons>
+                                <button type="button" class="btn-ghost btn-sm" on:click=move |_| { fresh.set(true); error.set(None); }>"Start over here"</button>
+                                <span class="flex-1 max-sm:hidden"></span>
+                                <button type="button" class="btn-primary btn-sm" on:click=move |_| not_now()>"OK"</button>
+                            </div>
+                        </div>
+                    }.into_any(),
+                };
+                view! { <Modal title=title.to_string() size="480" close=Callback::new(move |_| not_now())>{body}</Modal> }.into_any()
             }}
         </Show>
     }
@@ -385,9 +516,11 @@ pub fn Gate(me: String) -> impl IntoView {
 #[component]
 pub fn SetupBanner() -> impl IntoView {
     let st = Memo::new(move |_| status());
+    // Whether a recovery key is saved changes without the status changing.
+    let saved = Memo::new(move |_| { keys().get(); e2ee::has_passphrase() });
     view! {
         {move || match st.get() {
-            Status::Ready if !e2ee::has_passphrase() => Some(view! { <PassphraseNudge /> }.into_any()),
+            Status::Ready if !saved.get() => Some(view! { <KeyNudge /> }.into_any()),
             Status::Ready | Status::Loading => None,
             s => Some(view! {
                 <div class="px-4 sm:px-6 pt-1">
@@ -402,58 +535,29 @@ pub fn SetupBanner() -> impl IntoView {
     }
 }
 
-/// Keys made automatically aren't backed up until the person picks a recovery passphrase: a gentle reminder.
+/// Keys made automatically aren't backed up until the person saves a recovery key: a reminder, and once per
+/// session the dialog itself.
 #[component]
-fn PassphraseNudge() -> impl IntoView {
-    let open = RwSignal::new(false);
+fn KeyNudge() -> impl IntoView {
+    let open = RwSignal::new(!js::session_flag("omx-e2ee-key-asked"));
+    js::set_session_flag("omx-e2ee-key-asked");
     let later = RwSignal::new(js::session_flag("omx-e2ee-nudge-later"));
     view! {
         <Show when=move || !later.get()>
             <div class="px-4 sm:px-6 pt-1">
                 <div class="mx-auto w-full max-w-[760px] rounded-xl bg-surface-2 px-3 py-2 flex items-center gap-2" role="note" data-e2ee-nudge="">
                     <Svg html=ic(ci::L_SHIELD_CHECK, "size-3.5 shrink-0 text-brand-text") />
-                    <p class="flex-1 text-xs leading-[1.5] text-muted">"Chats are end-to-end encrypted. Set a recovery passphrase so you can read them on another device."</p>
+                    <p class="flex-1 text-xs leading-[1.5] text-muted">"Chats are end-to-end encrypted. Save a recovery key so you can read them on another device."</p>
                     <button class="btn-ghost btn-sm" on:click=move |_| { js::set_session_flag("omx-e2ee-nudge-later"); later.set(true); }>"Later"</button>
-                    <button class="btn-secondary btn-sm" on:click=move |_| open.set(true)>"Set passphrase"</button>
+                    <button class="btn-secondary btn-sm" on:click=move |_| open.set(true)>"Save recovery key"</button>
                 </div>
             </div>
         </Show>
         <Show when=move || open.get()>
-            <Modal title="Set a recovery passphrase".to_string() size="480" close=Callback::new(move |_| open.set(false))>
-                <PassphraseForm done=Callback::new(move |_| open.set(false)) />
+            <Modal title="Save your recovery key".to_string() size="480" close=Callback::new(move |_| open.set(false))>
+                <NewKey replaces=false done=Callback::new(move |_| open.set(false)) />
             </Modal>
         </Show>
-    }
-}
-
-/// A new recovery passphrase for the keys in this browser (backs them up).
-#[component]
-fn PassphraseForm(done: Callback<()>) -> impl IntoView {
-    let t = toasts();
-    let np = RwSignal::new(String::new());
-    let np2 = RwSignal::new(String::new());
-    let perr = RwSignal::new(None::<String>);
-    let pbusy = RwSignal::new(false);
-    let change = move || {
-        let (a, b) = (np.get_untracked(), np2.get_untracked());
-        if a != b { perr.set(Some("The passphrases don’t match.".into())); return; }
-        if let Some(e) = e2ee::passphrase_problem(&a) { perr.set(Some(e)); return; }
-        pbusy.set(true);
-        spawn_local(async move {
-            let r = e2ee::change_passphrase(&a).await;
-            pbusy.try_set(false);
-            match r { Ok(()) => { np.try_set(String::new()); np2.try_set(String::new()); perr.try_set(None); t.success("Recovery passphrase saved."); done.run(()); } Err(e) => { perr.try_set(Some(e)); } }
-        });
-    };
-    view! {
-        <form class="space-y-2" on:submit=move |e| { e.prevent_default(); change(); } data-e2ee-passphrase="">
-            <p class="text-xs leading-[1.5] text-muted">"It unlocks your encrypted key backup on a new device. Nobody can reset it for you, so keep it somewhere safe."</p>
-            <input type="password" class="input" aria-label="New passphrase" placeholder="New passphrase" autocomplete="new-password" prop:value=np on:input=move |e| np.set(event_target_value(&e)) />
-            <input type="password" class="input" aria-label="Type it again" placeholder="Type it again" autocomplete="new-password" prop:value=np2 on:input=move |e| np2.set(event_target_value(&e)) />
-            {move || perr.get().map(|e| view! { <p class="text-xs leading-[1.5] text-delayed" role="alert">{e}</p> })}
-            <div class="flex gap-2 justify-end"><button type="button" class="btn-ghost btn-sm" on:click=move |_| done.run(())>"Cancel"</button>
-                <button type="submit" class="btn-primary btn-sm" disabled=move || pbusy.get()>{move || if pbusy.get() { "Saving…" } else { "Save passphrase" }}</button></div>
-        </form>
     }
 }
 
@@ -565,9 +669,15 @@ pub fn PrivacyPanel(channel_id: String, other: Option<(String, String)>, timer: 
                     </section>
                 })}
                 <section class="space-y-2">
-                    <h3 class="text-sm font-semibold leading-[1.5]">"Recovery passphrase"</h3>
-                    <p class="text-xs leading-[1.5] text-muted">{move || { keys().get(); if !matches!(e2ee::status(), Status::Ready) { "This browser doesn’t have your keys yet. Restore them to read and send messages here." } else if e2ee::has_passphrase() { "Unlocks your encrypted key backup on a new device." } else { "Not set yet: without it, your messages can only be read in this browser." } }}</p>
-                    {move || if !matches!({ keys().get(); e2ee::status() }, Status::Ready) { view! { <button class="btn-secondary btn-sm" on:click=move |_| gate().set(true)>"Restore"</button> }.into_any() } else if changing.get() { view! { <PassphraseForm done=Callback::new(move |_| changing.set(false)) /> }.into_any() } else { view! { <button class="btn-secondary btn-sm" on:click=move |_| changing.set(true)>{if e2ee::has_passphrase() { "Change passphrase" } else { "Set passphrase" }}</button> }.into_any() }}
+                    <h3 class="text-sm font-semibold leading-[1.5]">"Recovery key"</h3>
+                    <p class="text-xs leading-[1.5] text-muted">{move || { keys().get(); if !matches!(e2ee::status(), Status::Ready) { "This browser doesn’t have your keys yet. Restore them to read and send messages here." } else if e2ee::has_passphrase() { "Saved. It unlocks your encrypted key backup on a new device." } else { "Not saved yet: without it, your messages can only be read in this browser." } }}</p>
+                    {move || if !matches!({ keys().get(); e2ee::status() }, Status::Ready) { view! { <button class="btn-secondary btn-sm" on:click=move |_| gate().set(true)>"Restore"</button> }.into_any() }
+                        else { view! { <button class="btn-secondary btn-sm" on:click=move |_| changing.set(true)>{if e2ee::has_passphrase() { "Create a new recovery key" } else { "Save recovery key" }}</button> }.into_any() }}
+                    <Show when=move || changing.get()>
+                        <Modal title="Recovery key".to_string() size="480" close=Callback::new(move |_| changing.set(false))>
+                            <NewKey replaces=e2ee::has_passphrase() done=Callback::new(move |_| changing.set(false)) />
+                        </Modal>
+                    </Show>
                 </section>
                 <p class="text-xs leading-[1.5] text-faint">{move || { keys().get(); e2ee::my_device().map(|d| format!("This browser: {d}")).unwrap_or_default() }}</p>
             </div>

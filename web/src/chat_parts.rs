@@ -841,6 +841,8 @@ pub fn ChannelMembers(channel_id: String, channel_name: String, close: Callback<
             pending.try_set(false);
         });
     };
+    // Your own row: leaving isn't done by removing yourself.
+    let me_id = StoredValue::new(use_context::<RwSignal<Option<crate::Me>>>().and_then(|m| m.get_untracked()).map(|m| m.id).unwrap_or_default());
     let person = move |m: MemberRow, locked: bool| {
         let (label, cls) = role_tag(&m.role);
         let id = m.id.clone();
@@ -850,7 +852,8 @@ pub fn ChannelMembers(channel_id: String, channel_name: String, close: Callback<
                 <span class="text-sm truncate">{m.name.clone()}</span>
                 <span class=format!("{cls} shrink-0")>{label}</span>
                 <span class="flex-1"></span>
-                {if locked { view! { <span class="flex items-center gap-1 text-xs leading-[1.5] text-muted"><Svg html=ic(ci::L_LOCK, "size-3") />"Always included"</span> }.into_any() }
+                {if m.id == me_id.get_value() { view! { <span class="text-xs leading-[1.5] text-muted">"You"</span> }.into_any() }
+                 else if locked { view! { <span class="flex items-center gap-1 text-xs leading-[1.5] text-muted"><Svg html=ic(ci::L_LOCK, "size-3") />"Always included"</span> }.into_any() }
                  else { view! { <button class="btn-ghost btn-sm" disabled=move || pending.get() aria-label=format!("Remove {}", m.name)
                     on:click=move |_| run(format!("/api/chat/channels/{}/members/{}/delete", cid.get_value(), id))>"Remove"</button> }.into_any() }}
             </li>

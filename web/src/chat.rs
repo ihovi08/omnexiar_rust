@@ -275,6 +275,11 @@ impl S {
     }
 }
 
+thread_local! {
+    /// Messages deleted with Undo still possible: sent to the server when the window ends, whichever chat is open.
+    static PENDING_DELETES: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+}
+
 /// The person reading is a client: the "shared with a client" warnings are written for staff.
 fn viewer_is_client() -> bool {
     use_context::<RwSignal<Option<crate::Me>>>().and_then(|m| m.try_get_untracked().flatten()).is_some_and(|m| m.role == "CLIENT")
@@ -1091,16 +1096,21 @@ fn MessageRow(s: S, m: Msg, compact: bool, seen: bool, narrow: bool, on_thread: 
         let mid = id.get_value();
         s.hidden_ids.update(|h| { h.insert(mid.clone()); });
         let m2 = mid.clone();
+        // Kept outside the open chat, so switching chats within the Undo window still deletes it.
+        PENDING_DELETES.with(|p| p.borrow_mut().insert(mid.clone()));
         set_timeout(move || {
-            if s.hidden_ids.try_with_untracked(|h| h.contains(&m2)) != Some(true) { return; }
+            if !PENDING_DELETES.with(|p| p.borrow_mut().remove(&m2)) { return; }
             let m3 = m2.clone();
             spawn_local(async move {
                 let r = api::post::<Msg, _>(&format!("/api/chat/messages/{m3}/delete"), &json!({})).await;
-                if let Ok(m) = r { s.put(m); }
-                s.hidden_ids.try_update(|h| { h.remove(&m3); });
+                // Only while that chat is still open.
+                if s.hidden_ids.try_update(|h| { h.remove(&m3); }).is_some() { if let Ok(m) = r { s.put(m); } }
             });
         }, Duration::from_millis(6000));
-        t.action("Message deleted", "Undo", false, move || { s.hidden_ids.update(|h| { h.remove(&mid); }); });
+        t.action("Message deleted", "Undo", false, move || {
+            PENDING_DELETES.with(|p| p.borrow_mut().remove(&mid));
+            s.hidden_ids.try_update(|h| { h.remove(&mid); });
+        });
     };
     let enc_atts = StoredValue::new(m.e2ee.is_some().then(|| m.attachments.clone()));
     let save = move || {

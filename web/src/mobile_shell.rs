@@ -248,10 +248,10 @@ pub fn shared_shell() -> RwSignal<Value> { shell_data().0 }
 fn me_signal() -> RwSignal<Option<Me>> { use_context::<RwSignal<Option<Me>>>().expect("the shell provides Me") }
 
 /// Default phone titles by route (the Overview root shows the greeting instead).
-const TITLES: [(&str, &str); 16] = [
+const TITLES: [(&str, &str); 18] = [
     ("/dashboard/reports", "Reports"), ("/boards", "Projects"), ("/projects", "Projects"), ("/timesheet", "Times"), ("/times", "Times"),
     ("/expenses", "Times"), ("/chat", "Chat"), ("/contracts", "Contracts"), ("/finance", "Finance"), ("/notes", "Notes"),
-    ("/team", "People"), ("/settings", "Settings"), ("/help", "Help & docs"), ("/invoices", "Invoices"), ("/my-invoices", "Invoices"),
+    ("/team", "People"), ("/settings", "Settings"), ("/help", "Help & docs"), ("/shared", "Shared"), ("/account", "Account"), ("/invoices", "Invoices"), ("/my-invoices", "Invoices"),
     ("/dashboard", "Overview"),
 ];
 fn under(path: &str, base: &str) -> bool { path == base || path.starts_with(&format!("{base}/")) }
@@ -391,7 +391,7 @@ fn AccountSheet(on_close: Callback<()>) -> impl IntoView {
             } else {
                 view! {
                     <SheetRow icon=ui::lucide(USER, "") label="Profile" href="/settings?view=account" close=on_close />
-                    <SheetRow icon=shield label="Account & security" href="/settings?view=account#security" close=on_close />
+                    <SheetRow icon=shield label="Account & security" href="/settings?view=account#sign-in" close=on_close />
                     <SheetRow icon=bell label="Notification settings" href="/settings/notifications" close=on_close />
                 }.into_any()
             }}
@@ -493,7 +493,7 @@ fn MoreSheet(on_close: Callback<()>, to_sign: i64) -> impl IntoView {
     let (name, caption) = me.as_ref().map(|m| (m.name.clone(), [m.title.clone().unwrap_or_default(), role_label(&m.role, m.subcontractor).to_string()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "))).unwrap_or_default();
     let tile = |svg: &str| format!(r#"<span class="text-fg [&_svg]:w-[18px] [&_svg]:h-[18px] grid place-items-center">{svg}</span>"#);
     view! {
-        <Sheet on_close=on_close label="More">
+        <Sheet on_close=on_close title="More">
             <div class="px-4 pt-1 pb-2">
                 <a href=if client { "/account" } else { "/settings?view=account" } on:click=move |_| on_close.run(())
                     class="min-h-[69px] flex items-center gap-3 px-4 rounded-xl bg-surface-2 active:bg-hover transition-colors">
