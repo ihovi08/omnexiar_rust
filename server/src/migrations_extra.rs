@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 const FILES: &[(&str, &str)] = &[
     // === e2ee ===
     ("e2ee.sql", include_str!("../migrations-extra/e2ee.sql")),
+    ("comment-edited.sql", include_str!("../migrations-extra/comment-edited.sql")),
 ];
 
 /// An arbitrary constant for pg_advisory_xact_lock ("omx-mig" in ASCII).

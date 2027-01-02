@@ -1,7 +1,7 @@
 //! The task drawer (src/components/boards/TaskDrawer.tsx), its Comments / Activity / Files panel
 //! (TaskComments.tsx, ActivityLog.tsx) and the timer button (TimerButton.tsx). Same markup and classes.
 use crate::fill;
-use crate::ui::{self, lucide, lucide_w, toasts, Svg};
+use crate::ui::{self, focus_now, lucide, lucide_w, toasts, Svg};
 use crate::{api, Avatar};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -11,6 +11,9 @@ use serde_json::{json, Value};
 const PRIORITIES: [&str; 4] = ["LOW", "MEDIUM", "HIGH", "URGENT"];
 /// Eye with a slash, for "Hide from client".
 const EYE_OFF: &str = r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" class="size-4 text-subtle shrink-0"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>"#;
+/// Lucide "link".
+const LINK_ICON: &str = r#"<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>"#;
+
 fn initials(name: &str) -> String { name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase() }
 /// Same icon and colour as the priority control on board cards.
 fn priority_icon(p: &str) -> (&'static str, &'static str) {
@@ -43,6 +46,10 @@ struct Detail {
     priority: String,
     assignee_id: Option<String>,
     due_date: Option<String>,
+    #[serde(default)]
+    start_date: Option<String>,
+    #[serde(default)]
+    board_id: String,
     estimate_minutes: Option<i64>,
     labels: Option<String>,
     status_note: Option<String>,
@@ -73,6 +80,8 @@ struct Check {
 #[serde(rename_all = "camelCase")]
 struct Comment {
     id: String,
+    #[serde(default)]
+    author_id: String,
     author: String,
     #[serde(default)]
     author_photo: Option<String>,
@@ -82,6 +91,8 @@ struct Comment {
     internal: bool,
     parent_id: Option<String>,
     resolved_at: Option<String>,
+    #[serde(default)]
+    edited_at: Option<String>,
     reactions: Vec<Reaction>,
     attachments: Vec<File>,
 }
@@ -153,6 +164,8 @@ pub fn TimerButton(
     #[prop(optional)] row: bool,
     /// Someone else's task: only its assignee can track time on it.
     #[prop(optional)] locked: bool,
+    /// A filled brand disc when idle (the task modal), so the usable button stands out from its row.
+    #[prop(optional)] solid: bool,
 ) -> impl IntoView {
     let pending = RwSignal::new(false);
     let t = toasts();
@@ -193,6 +206,8 @@ pub fn TimerButton(
             class=if row { "group/timer rounded-full grid place-items-center shrink-0 size-11 -m-2" } else { "group/timer rounded-full grid place-items-center shrink-0 size-11" }>
             <span class=format!("rounded-full grid place-items-center transition {} {}", if row { "size-7" } else { "size-11" }, if running {
                 "bg-brand text-white shadow-brand"
+            } else if solid {
+                "bg-brand text-white group-hover/timer:bg-brand-600"
             } else {
                 "bg-surface-2 text-muted group-hover/timer:bg-brand group-hover/timer:text-white"
             })>
@@ -207,6 +222,69 @@ pub fn TimerButton(
 }
 
 /// Board-level actions the drawer hands back to the board (archive / restore / delete with Undo toasts).
+/// The comments panel's state lives in the modal, so a reload after a save keeps the open tab, the draft and its files.
+#[derive(Clone, Copy)]
+struct PanelState {
+    tab: RwSignal<&'static str>,
+    newest: RwSignal<bool>,
+    unresolved: RwSignal<bool>,
+    mentions_only: RwSignal<bool>,
+    text: RwSignal<String>,
+    visible: RwSignal<bool>,
+    reply_to: RwSignal<Option<(String, String)>>,
+    pending: RwSignal<Vec<Pending>>,
+    seq: RwSignal<u32>,
+}
+impl PanelState {
+    fn new() -> Self {
+        Self { tab: RwSignal::new("comments"), newest: RwSignal::new(false), unresolved: RwSignal::new(false), mentions_only: RwSignal::new(false),
+            text: RwSignal::new(String::new()), visible: RwSignal::new(false), reply_to: RwSignal::new(None), pending: RwSignal::new(vec![]), seq: RwSignal::new(0) }
+    }
+}
+
+/// What the reload would lose: the focused field (and unsaved text in it) and the scroll of each pane.
+struct Snap { focus: Option<String>, value: Option<String>, sel: Option<(u32, u32)>, scroll: Vec<(&'static str, i32)> }
+const PANES: [&str; 5] = ["task-scroll", "task-body", "tp-comments-panel", "tp-activity-panel", "tp-files-panel"];
+fn snapshot(want_focus: Option<String>) -> Snap {
+    use wasm_bindgen::JsCast;
+    let doc = document();
+    let scroll = PANES.iter().filter_map(|id| doc.get_element_by_id(id).map(|e| (*id, e.scroll_top()))).collect();
+    let (mut focus, mut value, mut sel) = (None, None, None);
+    if let Some(a) = doc.active_element().filter(|a| a.closest("aside[role=dialog]").ok().flatten().is_some() && !a.id().is_empty()) {
+        focus = Some(a.id());
+        if let Some(i) = a.dyn_ref::<web_sys::HtmlInputElement>() {
+            if matches!(i.type_().as_str(), "text" | "number" | "search" | "") {
+                value = Some(i.value());
+                sel = i.selection_start().ok().flatten().zip(i.selection_end().ok().flatten());
+            }
+        } else if let Some(t) = a.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+            value = Some(t.value());
+            sel = t.selection_start().ok().flatten().zip(t.selection_end().ok().flatten());
+        }
+    }
+    if want_focus.is_some() { focus = want_focus; value = None; sel = None; }
+    Snap { focus, value, sel, scroll }
+}
+fn restore(s: Snap) {
+    use wasm_bindgen::JsCast;
+    let doc = document();
+    let scroll = move || for (id, top) in &s.scroll { if let Some(e) = doc.get_element_by_id(id) { e.set_scroll_top(*top); } };
+    let Some(el) = s.focus.as_ref().and_then(|id| document().get_element_by_id(id)) else { scroll(); return };
+    if let Some(h) = el.dyn_ref::<web_sys::HtmlElement>() { let _ = h.focus(); }
+    // Focusing may scroll the field into view: the panes go back to where they were.
+    scroll();
+    // Text typed there and not saved yet stays (the field saves it when you leave it).
+    if let Some(v) = s.value {
+        if let Some(i) = el.dyn_ref::<web_sys::HtmlInputElement>() {
+            if i.value() != v { i.set_value(&v); }
+            if let Some((a, b)) = s.sel { let _ = i.set_selection_range(a, b); }
+        } else if let Some(t) = el.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+            if t.value() != v { t.set_value(&v); }
+            if let Some((a, b)) = s.sel { let _ = t.set_selection_range(a, b); }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct TaskActions {
     pub archive: Callback<(String, String)>,
@@ -235,6 +313,10 @@ pub fn TaskDrawer(
     let details_open = RwSignal::new(false);
     let est_err = RwSignal::new(false);
     let item = RwSignal::new(String::new());
+    let panel = PanelState::new();
+    let log_all = RwSignal::new(false);
+    // A field to focus after the next reload (switching Blocked on moves you to its reason).
+    let focus_next = StoredValue::new(None::<String>);
     let id = StoredValue::new(task_id.clone());
     let closing = StoredValue::new(false);
 
@@ -326,6 +408,61 @@ pub fn TaskDrawer(
     Effect::new(move |_| if let Some(d) = dialog.get() { let _ = d.focus(); });
     on_cleanup(move || if let Some(el) = back_to.as_ref().and_then(|e| wasm_bindgen::JsCast::dyn_ref::<web_sys::HtmlElement>(e)) { let _ = el.focus(); });
     let confirm_delete = RwSignal::new(None::<i64>);
+    // "Move to board": the boards you can move it to, loaded when the list opens.
+    let move_list = RwSignal::new(None::<Vec<(String, String, Option<String>)>>);
+    let navigate = StoredValue::new_local(leptos_router::hooks::use_navigate());
+    // On the board, opening another task swaps this modal for it.
+    let open_task = use_context::<crate::board::OpenTask>();
+    let duplicate = move || {
+        more_open.set(false);
+        let tid = id.get_value();
+        spawn_local(async move {
+            match api::post::<Value, _>(&format!("/api/tasks/{tid}/duplicate"), &json!({})).await {
+                Ok(v) => {
+                    changed.run(());
+                    t.success("Task duplicated");
+                    // Open the copy.
+                    if let (Some(nid), Some(bid)) = (v["id"].as_str(), v["boardId"].as_str()) {
+                        match open_task {
+                            Some(o) => o.0.run(nid.to_string()),
+                            None => if let Some(nav) = navigate.try_get_value() { nav(&format!("/boards/{bid}?task={nid}"), Default::default()); },
+                        }
+                    }
+                }
+                Err(e) if e.signed_out() => {}
+                Err(e) => t.error(if e.error.is_empty() { "Couldn't duplicate the task".into() } else { e.error }),
+            }
+        });
+    };
+    let open_move = move || {
+        move_list.set(Some(vec![]));
+        let tid = id.get_value();
+        spawn_local(async move {
+            if let Ok(v) = api::get::<Value>(&format!("/api/tasks/{tid}/move-targets")).await {
+                let list = v["boards"].as_array().cloned().unwrap_or_default().iter()
+                    .map(|b| (b["id"].as_str().unwrap_or_default().to_string(), b["name"].as_str().unwrap_or_default().to_string(), b["project"].as_str().map(str::to_string)))
+                    .collect::<Vec<_>>();
+                move_list.try_update(|m| if m.is_some() { *m = Some(list) });
+            }
+        });
+    };
+    let move_to = move |board: String, name: String| {
+        more_open.set(false);
+        move_list.set(None);
+        let tid = id.get_value();
+        spawn_local(async move {
+            match api::post::<Value, _>(&format!("/api/tasks/{tid}/move-board"), &json!({ "boardId": board })).await {
+                Ok(_) => {
+                    t.success(format!("Moved to {name}"));
+                    changed.run(());
+                    closing.set_value(true);
+                    close.run(());
+                }
+                Err(e) if e.signed_out() => {}
+                Err(e) => t.error(if e.error.is_empty() { "Couldn't move the task".into() } else { e.error }),
+            }
+        });
+    };
     let archived = move || task.with(|t| t.as_ref().is_some_and(|t| t.archived_at.is_some()));
     let read_only = Signal::derive(move || !board_editable.get() || archived() || task.with(|t| t.as_ref().is_some_and(|t| !t.can_edit)));
 
@@ -349,11 +486,52 @@ pub fn TaskDrawer(
                     <Show when=move || !read_only.get()>
                         <div class="relative">
                             <button class="size-11 grid place-items-center rounded-full text-fg hover:bg-surface-2" aria-label="More task actions" aria-haspopup="menu"
-                                aria-expanded=move || more_open.get().to_string() on:click=move |_| more_open.update(|v| *v = !*v)>
+                                aria-expanded=move || more_open.get().to_string() on:click=move |_| { move_list.set(None); more_open.update(|v| *v = !*v) }>
                                 <Svg html=ui::fill(fill::DOTS, "size-[18px]") />
                             </button>
                             <Show when=move || more_open.get()>
-                                <div role="menu" aria-label="Task" class="absolute right-0 top-full mt-1 z-10 w-[200px] rounded-xl bg-surface-2 p-1.5 shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45)]">
+                                <div role="menu" aria-label="Task" class="absolute right-0 top-full mt-1 z-10 w-[240px] max-h-[min(420px,70vh)] overflow-y-auto rounded-xl bg-surface-2 p-1.5 shadow-[0_12px_32px_-4px_rgba(0,0,0,0.45)]">
+                                  {move || match move_list.get() {
+                                    Some(list) => view! {
+                                        <button role="menuitem" class="w-full flex items-center gap-2 px-2.5 min-h-11 rounded text-left text-xs font-semibold text-muted hover:bg-line" on:click=move |_| move_list.set(None)>
+                                            <Svg html=lucide(lucide::CHEVRON_LEFT, "size-4") />"Move to board"
+                                        </button>
+                                        {if list.is_empty() {
+                                            view! { <p class="px-2.5 py-2 text-xs text-muted">"No other boards you can edit."</p> }.into_any()
+                                        } else {
+                                            list.into_iter().map(|(bid, name, project)| {
+                                                let n2 = name.clone();
+                                                view! {
+                                                    <button role="menuitem" class="w-full flex flex-col justify-center px-2.5 min-h-11 rounded text-left text-xs leading-[1.4] text-fg hover:bg-line"
+                                                        on:click=move |_| move_to(bid.clone(), n2.clone())>
+                                                        <span class="truncate w-full">{name}</span>
+                                                        {project.map(|p| view! { <span class="truncate w-full text-faint">{p}</span> })}
+                                                    </button>
+                                                }
+                                            }).collect_view().into_any()
+                                        }}
+                                    }.into_any(),
+                                    None => view! {
+                                    <button role="menuitem" class="w-full flex items-center gap-2.5 px-2.5 min-h-11 rounded text-left text-xs leading-[1.5] text-fg hover:bg-line"
+                                        on:click=move |_| {
+                                            more_open.set(false);
+                                            let board = task.with_untracked(|t| t.as_ref().map(|t| t.board_id.clone()).unwrap_or_default());
+                                            let origin = window().location().origin().unwrap_or_default();
+                                            let link = format!("{origin}/boards/{board}?task={}", id.get_value());
+                                            crate::settings_ws::copy_text(&link);
+                                            t.success("Link copied");
+                                        }>
+                                        <Svg html=lucide(LINK_ICON, "size-4 text-subtle") />"Copy link"
+                                    </button>
+                                    <button role="menuitem" class="w-full flex items-center gap-2.5 px-2.5 min-h-11 rounded text-left text-xs leading-[1.5] text-fg hover:bg-line"
+                                        on:click=move |_| duplicate()>
+                                        <Svg html=lucide(lucide::COPY, "size-4 text-subtle") />"Duplicate"
+                                    </button>
+                                    <button role="menuitem" aria-haspopup="menu" class="w-full flex items-center gap-2.5 px-2.5 min-h-11 rounded text-left text-xs leading-[1.5] text-fg hover:bg-line"
+                                        on:click=move |_| open_move()>
+                                        <Svg html=lucide(lucide::KANBAN, "size-4 text-subtle") /><span class="flex-1">"Move to board…"</span>
+                                        <Svg html=lucide(lucide::CHEVRON_RIGHT, "size-4 text-faint") />
+                                    </button>
                                     <button role="menuitem" class="w-full flex items-center gap-2.5 px-2.5 min-h-11 rounded text-left text-xs leading-[1.5] text-fg hover:bg-line"
                                         on:click=move |_| {
                                             more_open.set(false);
@@ -375,6 +553,8 @@ pub fn TaskDrawer(
                                         }>
                                         <Svg html=ui::fill(fill::TRASH, "size-4") />"Delete task"
                                     </button>
+                                    }.into_any(),
+                                  }}
                                 </div>
                             </Show>
                         </div>
@@ -405,14 +585,26 @@ pub fn TaskDrawer(
                     <div class="p-6"><crate::ui::Loader size=48 min_h="360px" /></div>
                 </Show>
                 {move || {
-                    // Rebuilt on every load, like the form's `key` in the Next app: inputs show the saved values.
+                    // Rebuilt on every load so inputs show the saved values; the focused field, unsaved typing,
+                    // scroll and the panel's state are carried over.
                     version.get();
-                    task.get_untracked().map(|d| view! {
-                        <div class="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
-                            <Body d=d.clone() users=users read_only=read_only now=now save=save write=write est_err=est_err details_open=details_open item=item changed=Callback::new(move |_| { changed.run(()); load(); }) />
-                            <Panel d=d users=users write=write />
+                    let snap = snapshot(focus_next.try_update_value(|f| f.take()).flatten());
+                    let out = task.get_untracked().map(|d| view! {
+                        <div id="task-scroll" class="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden">
+                            // Phones: the whole task is one long page; this jumps between the form and the comments.
+                            <div class="md:hidden sticky top-0 z-10 bg-surface px-4 py-2">
+                                <div class="seg w-full" role="group" aria-label="Jump to">
+                                    <button type="button" class="seg-item flex-1" on:click=move |_| jump("task-body")>"Details"</button>
+                                    <button type="button" class="seg-item flex-1" on:click=move |_| { panel.tab.set("comments"); jump("task-panel") }>{format!("Comments ({})", d.comments.len())}</button>
+                                </div>
+                            </div>
+                            <Body d=d.clone() users=users read_only=read_only now=now save=save write=write est_err=est_err details_open=details_open item=item focus_next=focus_next log_all=log_all changed=Callback::new(move |_| { changed.run(()); load(); }) />
+                            <Panel d=d users=users write=write st=panel />
                         </div>
-                    })
+                    });
+                    // Right after the new form is in place, before any more keys are handled.
+                    queue_microtask(move || restore(snap));
+                    out
                 }}
             </aside>
         </div>
@@ -458,6 +650,8 @@ fn Body<S, W>(
     est_err: RwSignal<bool>,
     details_open: RwSignal<bool>,
     item: RwSignal<String>,
+    focus_next: StoredValue<Option<String>>,
+    log_all: RwSignal<bool>,
     changed: Callback<()>,
 ) -> impl IntoView
 where
@@ -478,9 +672,13 @@ where
     let title0 = v(|d| d.title.clone());
     // Only the person the task is assigned to tracks time on it (the server refuses anyone else too).
     let locked = d.with_value(|d| d.assignee_id.as_deref() != Some(d.me.as_str()));
+    // Start and due dates as yyyy-mm-dd: a start after the due date is refused here with a message.
+    let start_ymd = StoredValue::new(d.with_value(|d| d.start_date.as_deref().map(ui::ymd).unwrap_or_default()));
+    let due_ymd = StoredValue::new(d.with_value(|d| d.due_date.as_deref().map(ui::ymd).unwrap_or_default()));
+    let date_err = RwSignal::new(None::<&'static str>);
     view! {
-        <div class="md:flex-1 min-w-0 md:overflow-y-auto px-6 pt-2 pb-10 space-y-5">
-            <input value=title0.clone() aria-label="Task title" readonly=read_only
+        <div id="task-body" class="md:flex-1 min-w-0 md:overflow-y-auto px-6 pt-2 pb-10 space-y-5">
+            <input id="task-title" value=title0.clone() aria-label="Task title" readonly=read_only
                 class="w-full text-2xl leading-[1.25] font-bold tracking-[-0.12px] bg-transparent outline-none focus:bg-surface-2 rounded px-1 -mx-1"
                 on:blur=move |e| {
                     if read_only.get_untracked() { return; }
@@ -491,7 +689,7 @@ where
                 } />
 
             <div class=if is_running { "rounded-xl px-4 py-[14px] flex items-center gap-4 bg-card-selected" } else { "rounded-xl px-4 py-[14px] flex items-center gap-4 bg-surface-2" }>
-                <TimerButton task_id=task_id.clone() running=is_running changed=changed locked=locked && !is_running />
+                <TimerButton task_id=task_id.clone() running=is_running changed=changed locked=locked && !is_running solid=true />
                 <div class="flex-1 min-w-0">
                     // Logged so far ("4h 20m logged"); while the timer runs, the live time.
                     <p class="flex items-baseline gap-2">
@@ -512,12 +710,12 @@ where
                 })}
             </div>
 
-            <div class="grid grid-cols-2 gap-x-4 gap-y-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-4">
                 <FieldBox label="Status">
                     <div class="relative">
                     <span class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 size-2 rounded-full" aria-hidden="true"
                         style:background=d.with_value(|d| d.columns.iter().find(|c| c.id == d.column_id).map(|c| c.color.clone()).unwrap_or_default())></span>
-                    <select class="input !pl-9" disabled=read_only on:change=move |e| save(json!({ "columnId": event_target_value(&e) }))>
+                    <select id="task-status" aria-label="Status" class="input !pl-9" disabled=read_only on:change=move |e| save(json!({ "columnId": event_target_value(&e) }))>
                         {d.with_value(|d| d.columns.iter().map(|c| view! { <option value=c.id.clone() selected=c.id == d.column_id>{c.name.clone()}</option> }).collect_view())}
                     </select>
                     </div>
@@ -532,7 +730,7 @@ where
                             None => view! { <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 size-6 rounded-full bg-surface grid place-items-center text-subtle" aria-hidden="true"><Svg html=ui::lucide(ui::lucide::USER_PLUS, "size-3.5") /></span> }.into_any(),
                         }
                     }}
-                    <select class="input !pl-11" disabled=read_only on:change=move |e| { let v = event_target_value(&e); save(json!({ "assigneeId": if v.is_empty() { Value::Null } else { Value::String(v) } })) }>
+                    <select id="task-assignee" aria-label="Assignee" class="input !pl-11" disabled=read_only on:change=move |e| { let v = event_target_value(&e); save(json!({ "assigneeId": if v.is_empty() { Value::Null } else { Value::String(v) } })) }>
                         <option value="">"Unassigned"</option>
                         {move || { let a = d.with_value(|d| d.assignee_id.clone()); users.get().into_iter().map(|u| { let sel = Some(&u.id) == a.as_ref(); view! { <option value=u.id selected=sel>{u.name}</option> } }).collect_view() }}
                     </select>
@@ -541,7 +739,7 @@ where
                 <FieldBox label="Priority">
                     <div class="relative">
                     {d.with_value(|d| { let (icon, tone) = priority_icon(&d.priority); view! { <span class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2" aria-hidden="true"><Svg html=ui::lucide_w(icon, &format!("size-4 {tone}"), 2.5) /></span> } })}
-                    <select class="input !pl-10" disabled=read_only on:change=move |e| save(json!({ "priority": event_target_value(&e) }))>
+                    <select id="task-priority" aria-label="Priority" class="input !pl-10" disabled=read_only on:change=move |e| save(json!({ "priority": event_target_value(&e) }))>
                         {d.with_value(|d| PRIORITIES.iter().map(|p| view! { <option value=*p selected=*p == d.priority>{cap(p)}</option> }).collect_view())}
                     </select>
                     </div>
@@ -552,16 +750,37 @@ where
                         let prev = d.with_value(|d| d.due_date.clone());
                         let shown = prev.as_deref().map(ui::ymd).unwrap_or_default();
                         view! {
-                            <input type="date" class="input" disabled=read_only value=shown.clone()
+                            <input id="task-due" aria-label="Due date" type="date" class="input" disabled=read_only value=shown.clone()
                                 on:blur=move |e| {
                                     let v = event_target_value(&e);
                                     if v == shown { return; }
                                     let time = prev.as_deref().map(ui::hh_mm).unwrap_or("23:59".into());
+                                    let start = start_ymd.get_value();
+                                    if !v.is_empty() && !start.is_empty() && v < start { date_err.set(Some("The due date can’t be before the start date.")); return; }
+                                    date_err.set(None);
                                     save(json!({ "dueDate": if v.is_empty() { Value::Null } else { Value::String(ui::local_to_iso(&format!("{v}T{time}"))) } }));
                                 } />
                         }
                     }
                 </FieldBox>
+                <FieldBox label="Start date">
+                    {
+                        let shown = start_ymd.get_value();
+                        view! {
+                            <input id="task-start" aria-label="Start date" type="date" class="input" disabled=read_only value=shown.clone()
+                                aria-invalid=move || date_err.get().is_some().then_some("true") aria-describedby=move || date_err.get().map(|_| "date-err")
+                                on:blur=move |e| {
+                                    let v = event_target_value(&e);
+                                    if v == shown { date_err.set(None); return; }
+                                    let due = due_ymd.get_value();
+                                    if !v.is_empty() && !due.is_empty() && v > due { date_err.set(Some("The start date can’t be after the due date.")); return; }
+                                    date_err.set(None);
+                                    save(json!({ "startDate": if v.is_empty() { Value::Null } else { Value::String(ui::local_to_iso(&format!("{v}T09:00"))) } }));
+                                } />
+                        }
+                    }
+                </FieldBox>
+                {move || date_err.get().map(|m| view! { <p id="date-err" role="alert" class="sm:col-span-2 -mt-2 text-xs leading-[1.5] text-delayed">{m}</p> })}
             </div>
 
             // Blocked: a switch with the reason (the task's blocker note), shown on the card and on Overview.
@@ -580,8 +799,11 @@ where
                                     view! { <p class="text-xs leading-[1.5] text-muted">{who}{ui::ago(&at)}</p> }
                                 }))).flatten()}
                             </div>
-                            <button type="button" role="switch" aria-checked=on.to_string() aria-labelledby="blocked-label" disabled=read_only
-                                on:click=move |_| save(json!({ "statusNote": if on { Value::Null } else { Value::String("Blocked".into()) } }))
+                            <button id="task-blocked" type="button" role="switch" aria-checked=on.to_string() aria-labelledby="blocked-label" disabled=read_only
+                                on:click=move |_| {
+                                    if !on { focus_next.set_value(Some("blocked-reason".into())); }
+                                    save(json!({ "statusNote": if on { Value::Null } else { Value::String("Blocked".into()) } }))
+                                }
                                 class=if on { "relative h-6 w-11 shrink-0 rounded-full bg-brand" } else { "relative h-6 w-11 shrink-0 rounded-full bg-track" }>
                                 <span class=if on { "absolute top-0.5 size-5 rounded-full bg-white left-[22px]" } else { "absolute top-0.5 size-5 rounded-full bg-white left-0.5" } aria-hidden="true"></span>
                             </button>
@@ -605,7 +827,7 @@ where
                             <p id="hide-client-label" class="text-sm leading-[1.5] font-medium">"Hide from client"</p>
                             <p class="text-xs leading-[1.5] text-faint">{if hidden { format!("{org} can’t see this task or any of its comments.") } else { format!("{org} can see this task and the comments marked visible to them.") }}</p>
                         </div>
-                        <button type="button" role="switch" aria-checked=hidden.to_string() aria-labelledby="hide-client-label" disabled=read_only
+                        <button id="task-hide-client" type="button" role="switch" aria-checked=hidden.to_string() aria-labelledby="hide-client-label" disabled=read_only
                             on:click=move |_| save(json!({ "clientHidden": !hidden }))
                             class=if hidden { "relative h-6 w-11 shrink-0 rounded-full transition-colors bg-brand" } else { "relative h-6 w-11 shrink-0 rounded-full transition-colors bg-track" }>
                             <span class=if hidden { "absolute top-0.5 size-5 rounded-full bg-white transition-[left] left-[22px]" } else { "absolute top-0.5 size-5 rounded-full bg-white transition-[left] left-0.5" } aria-hidden="true"></span>
@@ -665,7 +887,7 @@ where
                             {
                                 let cur = d.with_value(|d| d.estimate_minutes);
                                 view! {
-                                    <input type="number" min="0" step="0.25" class="input" readonly=read_only aria-invalid=move || est_err.get().then_some("true")
+                                    <input id="task-estimate" aria-label="Estimate (hours)" type="number" min="0" step="0.25" class="input" readonly=read_only aria-invalid=move || est_err.get().then_some("true")
                                         aria-describedby=move || est_err.get().then_some("est-err")
                                         value=cur.filter(|m| *m > 0).map(|m| (m as f64 / 60.0).to_string()).unwrap_or_default()
                                         on:input=move |_| est_err.set(false)
@@ -690,7 +912,7 @@ where
                             {
                                 let cur = d.with_value(|d| d.labels.clone().unwrap_or_default());
                                 view! {
-                                    <input class="input" readonly=read_only value=cur.clone() placeholder="backend, client-x"
+                                    <input id="task-labels" aria-label="Labels" class="input" readonly=read_only value=cur.clone() placeholder="backend, client-x"
                                         on:blur=move |e| { let v = event_target_value(&e); if v != cur { save(json!({ "labels": if v.is_empty() { Value::Null } else { Value::String(v) } })) } } />
                                 }
                             }
@@ -703,8 +925,8 @@ where
                 {
                     let cur = d.with_value(|d| d.description.clone().unwrap_or_default());
                     view! {
-                        <textarea class="input min-h-[120px]" rows="4" readonly=read_only placeholder="Add more detail…" prop:value=cur.clone()
-                            on:blur=move |e| { let v = event_target_value(&e); if v != cur { save(json!({ "description": if v.is_empty() { Value::Null } else { Value::String(v) } })) } }></textarea>
+                        <textarea id="task-description" aria-label="Description" class="input min-h-[120px]" rows="4" readonly=read_only placeholder="Add more detail…"
+                            on:blur={ let cur = cur.clone(); move |e| { let v = event_target_value(&e); if v != cur { save(json!({ "description": if v.is_empty() { Value::Null } else { Value::String(v) } })) } } }>{cur.clone()}</textarea>
                     }
                 }
             </FieldBox>
@@ -724,7 +946,7 @@ where
                                 let (cid, cid2, done) = (i.id.clone(), i.id.clone(), i.done);
                                 view! {
                                     <li class="flex items-center gap-2 group">
-                                        <button role="checkbox" aria-checked=done.to_string() disabled=read_only
+                                        <button id=format!("ck-{cid}") role="checkbox" aria-checked=done.to_string() disabled=read_only
                                             on:click=move |_| write(format!("/api/checklist/{cid}"), json!({ "done": !done }), false)
                                             class="flex-1 min-w-0 min-h-11 flex items-center gap-2 text-left">
                                             <span class=if done { "size-5 rounded-full bg-brand grid place-items-center shrink-0" } else { "size-5 rounded-full bg-white/15 shrink-0" } aria-hidden="true">
@@ -750,7 +972,7 @@ where
                                 item.set(String::new());
                                 write(format!("/api/tasks/{tid}/checklist"), json!({ "text": text }), false);
                             } }>
-                                <input class="input" placeholder="+ Add an item" aria-label="Add a checklist item" prop:value=item on:input=move |e| item.set(event_target_value(&e)) />
+                                <input id="task-add-item" class="input" placeholder="+ Add an item" aria-label="Add a checklist item" prop:value=item on:input=move |e| item.set(event_target_value(&e)) />
                             </form>
                         </Show>
                     }
@@ -761,12 +983,14 @@ where
                 <h3 class="text-base leading-[1.4] font-semibold">"Time log"</h3>
                 {
                     let entries = d.with_value(|d| d.time_entries.clone());
+                    let total_n = entries.len();
+                    let more = total_n.saturating_sub(3);
                     if entries.is_empty() {
                         view! { <p class="text-xs text-muted">"No time tracked yet."</p> }.into_any()
                     } else {
                         view! {
-                            <ul class="divide-y divide-line border-b border-line text-sm">
-                                {entries.into_iter().map(|e| view! {
+                            <ul class="text-sm [&>li:nth-child(even)]:bg-surface-2/60 rounded-lg overflow-hidden">
+                                {move || entries.clone().into_iter().take(if log_all.get() { usize::MAX } else { 3 }).map(|e| view! {
                                     <li class="py-2 flex items-center gap-1 leading-[1.5]" data-id=e.id.clone()>
                                         <span class="flex-1">{e.user.clone()}" "
                                             <span class="text-faint text-xs ml-1">{format!("· {}, {}{}", ui::d_mmm(&e.started_at), ui::hh_mm(&e.started_at), if e.source == "MANUAL" { " · manual" } else { "" })}</span>
@@ -778,11 +1002,89 @@ where
                                     </li>
                                 }).collect_view()}
                             </ul>
+                            {(more > 0).then(|| view! {
+                                <button type="button" class="mt-1 min-h-11 text-xs font-medium text-brand-text hover:underline" aria-expanded=move || log_all.get().to_string()
+                                    on:click=move |_| log_all.update(|v| *v = !*v)>
+                                    {move || if log_all.get() { "Show latest 3".to_string() } else { format!("Show all {total_n}") }}
+                                </button>
+                            })}
                         }.into_any()
                     }
                 }
+                // The assignee can add time they forgot to track (a manual entry on a day).
+                {(!locked && !read_only.get_untracked()).then(|| {
+                    let tid = task_id.clone();
+                    let day = RwSignal::new(today_ymd());
+                    let dur = RwSignal::new(String::new());
+                    let err = RwSignal::new(None::<&'static str>);
+                    view! {
+                        <form class="mt-3 flex flex-wrap items-end gap-2" on:submit=move |e: leptos::ev::SubmitEvent| {
+                            e.prevent_default();
+                            let Some(hours) = parse_hours(&dur.get_untracked()) else { err.set(Some("Enter a time like 1:30 or 1.5")); return; };
+                            err.set(None);
+                            dur.set(String::new());
+                            write("/api/time/manual".into(), json!({ "taskId": tid.clone(), "hours": hours, "date": day.get_untracked() }), true);
+                        }>
+                            <div>
+                                <label class="label" for="add-time-day">"Day"</label>
+                                <input id="add-time-day" type="date" class="input w-[160px]" prop:value=day on:input=move |e| day.set(event_target_value(&e)) />
+                            </div>
+                            <div>
+                                <label class="label" for="add-time-dur">"Time"</label>
+                                <input id="add-time-dur" class="input w-[110px]" placeholder="e.g. 1:30" inputmode="decimal" prop:value=dur
+                                    aria-invalid=move || err.get().is_some().then_some("true") aria-describedby=move || err.get().map(|_| "add-time-err")
+                                    on:input=move |e| { dur.set(event_target_value(&e)); err.set(None); } />
+                            </div>
+                            <button class="btn-secondary" disabled=move || dur.with(|d| d.trim().is_empty())>"Add time"</button>
+                            {move || err.get().map(|m| view! { <p id="add-time-err" role="alert" class="w-full text-xs text-delayed">{m}</p> })}
+                        </form>
+                    }
+                })}
             </section>
         </div>
+    }
+}
+
+/// The "@query" that ends at the caret (UTF-16 offset), if the caret is in one: (byte offset of "@", query).
+/// The "@" starts the text or follows a space or new line; the query has no new line and at most 40 characters.
+fn mention_query(text: &str, caret: u32) -> Option<(usize, String)> {
+    let mut units = 0u32;
+    let byte = text.char_indices().find(|(_, c)| { let hit = units >= caret; units += c.len_utf16() as u32; hit }).map(|(i, _)| i).unwrap_or(text.len());
+    let before = &text[..byte];
+    let at = before.rfind('@')?;
+    let q = &before[at + 1..];
+    if q.contains('\n') || q.chars().count() > 40 || q.starts_with(' ') { return None; }
+    if at > 0 && !before[..at].ends_with(char::is_whitespace) { return None; }
+    Some((at, q.to_string()))
+}
+
+/// Today as yyyy-mm-dd in the browser's time zone.
+fn today_ymd() -> String {
+    let d = js_sys::Date::new_0();
+    format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
+}
+
+/// "1:30", "1h 30m", "90m", "1.5" or "1,5" as hours.
+fn parse_hours(s: &str) -> Option<f64> {
+    let s = s.trim().to_lowercase().replace(',', ".");
+    if s.is_empty() { return None; }
+    let h = if let Some((a, b)) = s.split_once(':') {
+        a.trim().parse::<f64>().ok()? + b.trim().parse::<f64>().ok()? / 60.0
+    } else if s.contains('h') || s.ends_with('m') {
+        let (h, rest) = s.split_once('h').map(|(a, b)| (a.trim().parse::<f64>().ok(), b)).unwrap_or((Some(0.0), s.as_str()));
+        let m = rest.trim().trim_end_matches("min").trim_end_matches('m').trim();
+        h? + if m.is_empty() { 0.0 } else { m.parse::<f64>().ok()? / 60.0 }
+    } else {
+        s.parse::<f64>().ok()?
+    };
+    (h > 0.0 && h <= 24.0).then_some(h)
+}
+
+/// Scroll the task page so this part is at the top (phone).
+fn jump(id: &str) {
+    if let (Some(sc), Some(el)) = (document().get_element_by_id("task-scroll"), document().get_element_by_id(id)) {
+        let top = el.get_bounding_client_rect().top() - sc.get_bounding_client_rect().top() + f64::from(sc.scroll_top()) - 56.0;
+        sc.set_scroll_top(top.max(0.0) as i32);
     }
 }
 
@@ -841,22 +1143,17 @@ fn file_list(l: Option<web_sys::FileList>) -> Vec<web_sys::File> {
 
 /// Comments / Activity / Files (TaskCommentsPanel).
 #[component]
-fn Panel<W>(d: Detail, users: Signal<Vec<User>>, write: W) -> impl IntoView
+fn Panel<W>(d: Detail, users: Signal<Vec<User>>, write: W, st: PanelState) -> impl IntoView
 where
     W: Fn(String, Value, bool) + Copy + Send + Sync + 'static,
 {
-    let tab = RwSignal::new("comments");
-    let newest = RwSignal::new(false);
-    let unresolved = RwSignal::new(false);
-    let mentions_only = RwSignal::new(false);
-    let text = RwSignal::new(String::new());
-    let visible = RwSignal::new(false);
-    let reply_to = RwSignal::new(None::<(String, String)>);
+    let PanelState { tab, newest, unresolved, mentions_only, text, visible, reply_to, pending, seq } = st;
     let emoji_open = RwSignal::new(false);
+    // @ people picker: the "@query" before the caret (its byte offset) and the highlighted row.
+    let mention = RwSignal::new(None::<(usize, String)>);
+    let mention_i = RwSignal::new(0usize);
     let textarea = NodeRef::<leptos::html::Textarea>::new();
     let file_input = NodeRef::<leptos::html::Input>::new();
-    let pending = RwSignal::new(Vec::<Pending>::new());
-    let seq = RwSignal::new(0u32);
     let dragging = RwSignal::new(false);
     let t = toasts();
     let d = StoredValue::new(d);
@@ -908,6 +1205,31 @@ where
         }
     };
 
+    let matches = move || -> Vec<User> {
+        let Some((_, q)) = mention.get() else { return vec![] };
+        let q = q.to_lowercase();
+        users.get().into_iter().filter(|u| q.is_empty() || u.name.to_lowercase().split_whitespace().any(|w| w.starts_with(&q)) || u.name.to_lowercase().starts_with(&q)).take(6).collect()
+    };
+    let check_mention = move || {
+        let el = textarea.get_untracked();
+        let caret = el.as_ref().and_then(|e| e.selection_start().ok().flatten()).unwrap_or(0);
+        let found = mention_query(&text.get_untracked(), caret);
+        let same = mention.with_untracked(|m| m.as_ref().map(|m| m.1.clone())) == found.as_ref().map(|f| f.1.clone());
+        if !same { mention_i.set(0); }
+        mention.set(found);
+    };
+    let pick = move |u: User| {
+        let Some((at, q)) = mention.get_untracked() else { return };
+        let cur = text.get_untracked();
+        let end = (at + 1 + q.len()).min(cur.len());
+        let ins = format!("@{} ", u.name);
+        let next = format!("{}{}{}", &cur[..at], ins, &cur[end..]);
+        let pos = (cur[..at].encode_utf16().count() + ins.encode_utf16().count()) as u32;
+        text.set(next);
+        mention.set(None);
+        if let Some(e) = textarea.get_untracked() { let _ = e.focus(); let _ = e.set_selection_range(pos, pos); }
+    };
+
     let tabs: [(&'static str, &'static str, usize); 3] = [("comments", "Comments", comment_n), ("activity", "Activity", activity_n), ("files", "Files", files_n)];
     let up_id = StoredValue::new(task_id.clone());
     let upload = move |list: Vec<web_sys::File>| up_id.with_value(|id| upload_files(id, pending, seq, list));
@@ -919,7 +1241,7 @@ where
         }
     };
     view! {
-        <div class=move || if dragging.get() { "md:w-[380px] shrink-0 flex flex-col bg-surface-2 border-t md:border-t-0 border-line relative ring-2 ring-inset ring-focus" } else { "md:w-[380px] shrink-0 flex flex-col bg-surface-2 border-t md:border-t-0 border-line relative" }
+        <div id="task-panel" class=move || if dragging.get() { "md:w-[380px] shrink-0 flex flex-col bg-surface-2 border-t md:border-t-0 border-line relative ring-2 ring-inset ring-focus" } else { "md:w-[380px] shrink-0 flex flex-col bg-surface-2 border-t md:border-t-0 border-line relative" }
             on:dragover=move |e: web_sys::DragEvent| {
                 if e.data_transfer().is_some_and(|d| d.types().includes(&"Files".into(), 0)) { e.prevent_default(); dragging.set(true); }
             }
@@ -996,17 +1318,22 @@ where
                                             <CommentItem c=t top=true shared=shared.clone() users=users me=me.clone()
                                                 reply=Callback::new(move |_| reply_to.set(Some((tid.clone(), tname.clone()))))
                                                 resolve=Some(Callback::new({ let tid = tid2.clone(); move |_| write(format!("/api/comments/{tid}/resolve"), json!({ "resolved": !resolved }), false) }))
-                                                react=Callback::new({ let tid = tid2.clone(); move |e: String| write(format!("/api/comments/{tid}/react"), json!({ "emoji": e }), false) }) />
+                                                react=Callback::new({ let tid = tid2.clone(); move |e: String| write(format!("/api/comments/{tid}/react"), json!({ "emoji": e }), false) })
+                                                edit=Callback::new({ let tid = tid2.clone(); move |body: String| write(format!("/api/comments/{tid}/edit"), json!({ "body": body }), false) })
+                                                delete=Callback::new({ let tid = tid2.clone(); move |_| write(format!("/api/comments/{tid}/delete"), json!({}), false) }) />
                                             {(!rs.is_empty()).then(|| view! {
                                                 <div class="pl-8 mt-3 space-y-3">
                                                     {rs.into_iter().map(|r| {
                                                         let rid = r.id.clone();
+                                                        let (rid2, rid3) = (rid.clone(), rid.clone());
                                                         let (tid, tname) = (tid2.clone(), tname2.clone());
                                                         view! {
                                                             <CommentItem c=r top=false shared=shared.clone() users=users me=me.clone()
                                                                 reply=Callback::new(move |_| reply_to.set(Some((tid.clone(), tname.clone()))))
                                                                 resolve=None
-                                                                react=Callback::new(move |e: String| write(format!("/api/comments/{rid}/react"), json!({ "emoji": e }), false)) />
+                                                                react=Callback::new(move |e: String| write(format!("/api/comments/{rid}/react"), json!({ "emoji": e }), false))
+                                                                edit=Callback::new(move |body: String| write(format!("/api/comments/{rid2}/edit"), json!({ "body": body }), false))
+                                                                delete=Callback::new(move |_| write(format!("/api/comments/{rid3}/delete"), json!({}), false)) />
                                                         }
                                                     }).collect_view()}
                                                 </div>
@@ -1041,18 +1368,46 @@ where
                         </p>
                     })}
                     <div class="rounded-lg border border-line bg-surface focus-within:border-focus">
-                        <textarea node_ref=textarea class="w-full bg-transparent px-3 pt-3 text-sm leading-[1.5] outline-none resize-none placeholder:text-faint min-h-[52px]" rows="2"
+                        <textarea id="task-comment" node_ref=textarea class="w-full bg-transparent px-3 pt-3 text-sm leading-[1.5] outline-none resize-none placeholder:text-faint min-h-[52px]" rows="2"
                             placeholder=move || if reply_to.with(|r| r.is_some()) { "Write a reply… @ to mention" } else { "Write a comment… @ to mention" }
                             aria-label=move || if reply_to.with(|r| r.is_some()) { "Write a reply" } else { "Write a comment" }
-                            prop:value=text on:input=move |e| text.set(event_target_value(&e))
+                            role="combobox" aria-autocomplete="list" aria-controls="mention-list" aria-expanded=move || (!matches().is_empty()).to_string()
+                            aria-activedescendant=move || (!matches().is_empty()).then(|| format!("mention-{}", mention_i.get()))
+                            prop:value=text on:input=move |e| { text.set(event_target_value(&e)); check_mention(); }
+                            on:click=move |_| check_mention() on:blur=move |_| set_timeout(move || { mention.try_set(None); }, std::time::Duration::from_millis(150))
                             on:paste=move |e: web_sys::ClipboardEvent| {
                                 let files = file_list(e.clipboard_data().and_then(|d| d.files()));
                                 if !files.is_empty() { e.prevent_default(); upload(files); }
                             }
                             on:keydown={ let send = send.clone(); move |e: leptos::ev::KeyboardEvent| {
+                                let list = matches();
+                                if !list.is_empty() {
+                                    match e.key().as_str() {
+                                        "ArrowDown" => { e.prevent_default(); mention_i.update(|i| *i = (*i + 1) % list.len()); return; }
+                                        "ArrowUp" => { e.prevent_default(); mention_i.update(|i| *i = (*i + list.len() - 1) % list.len()); return; }
+                                        "Enter" | "Tab" => { e.prevent_default(); let i = mention_i.get_untracked().min(list.len() - 1); pick(list[i].clone()); return; }
+                                        "Escape" => { e.prevent_default(); e.stop_propagation(); mention.set(None); return; }
+                                        _ => {}
+                                    }
+                                }
                                 if e.key() == "Enter" && !e.shift_key() { e.prevent_default(); send(); }
                                 if e.key() == "Escape" && reply_to.with_untracked(|r| r.is_some()) { e.stop_propagation(); reply_to.set(None); }
                             } }></textarea>
+                        {move || { let list = matches(); (!list.is_empty()).then(|| view! {
+                            <ul id="mention-list" role="listbox" aria-label="People" class="mx-1.5 mb-1 rounded-lg bg-surface-2 p-1 shadow-lg max-h-[240px] overflow-y-auto">
+                                {list.into_iter().enumerate().map(|(i, u)| {
+                                    let u2 = u.clone();
+                                    view! {
+                                        <li id=format!("mention-{i}") role="option" aria-selected=move || (mention_i.get() == i).to_string()
+                                            class=move || if mention_i.get() == i { "flex items-center gap-2 px-2 min-h-11 rounded cursor-pointer text-sm bg-hover" } else { "flex items-center gap-2 px-2 min-h-11 rounded cursor-pointer text-sm hover:bg-hover" }
+                                            on:mousedown=move |e| { e.prevent_default(); pick(u2.clone()); }>
+                                            <span class="size-6 rounded-full bg-[#4a4a4a] text-[10px] font-semibold grid place-items-center shrink-0" aria-hidden="true">{initials(&u.name)}</span>
+                                            <span class="truncate">{u.name.clone()}</span>
+                                        </li>
+                                    }
+                                }).collect_view()}
+                            </ul>
+                        }) }}
                         <Show when=move || pending.with(|p| !p.is_empty())>
                             <ul class="px-3 pb-1 flex flex-wrap gap-1.5" aria-label="Attachments">
                                 <For each=move || pending.get() key=|p| (p.key, p.uploading, p.error.is_some()) let:p>
@@ -1074,7 +1429,7 @@ where
                                 i.set_value("");
                             } />
                             <ToolButton label="Attach files" on_click=Callback::new(move |_| if let Some(i) = file_input.get_untracked() { i.click(); }) icon=lucide::PAPERCLIP expanded=None />
-                            <ToolButton label="Mention someone" on_click=Callback::new(move |_| insert("@")) icon=lucide::AT_SIGN expanded=None />
+                            <ToolButton label="Mention someone" on_click=Callback::new(move |_| { insert("@"); check_mention(); }) icon=lucide::AT_SIGN expanded=None />
                             <ToolButton label="Insert emoji" on_click=Callback::new(move |_| emoji_open.update(|v| *v = !*v)) icon=lucide::SMILE expanded=Some(emoji_open) />
                             <Show when=move || emoji_open.get()>
                                 <div role="menu" aria-label="Emoji" class="absolute bottom-full left-0 mb-1 z-10 flex gap-0.5 rounded-xl border border-line-strong bg-surface-2 p-1 shadow-lg">
@@ -1086,7 +1441,7 @@ where
                             <button class="ml-auto btn-primary btn-sm" disabled=move || text.with(|t| t.trim().is_empty()) && !pending.with(|p| p.iter().any(|x| x.id.is_some()))>"Send"</button>
                         </div>
                     </div>
-                    <p class="text-xs leading-[1.5] text-muted">"Enter to send · Shift + Enter new line · drop files to attach"</p>
+                    <p class="text-xs leading-[1.5] text-muted [@media(pointer:coarse)]:hidden">"Enter to send · Shift + Enter new line · drop files to attach"</p>
                 </form>
             </Show>
         </div>
@@ -1113,8 +1468,17 @@ fn CommentItem(
     reply: Callback<()>,
     resolve: Option<Callback<()>>,
     react: Callback<String>,
+    /// Your own comment: change its text / delete it.
+    edit: Callback<String>,
+    delete: Callback<()>,
 ) -> impl IntoView {
     let picker = RwSignal::new(false);
+    let own = c.author_id == me;
+    let menu_open = RwSignal::new(false);
+    let editing = RwSignal::new(false);
+    let confirm_del = RwSignal::new(false);
+    let draft = RwSignal::new(c.body.clone());
+    let body0 = StoredValue::new(c.body.clone());
     let is_client = c.author_role == "CLIENT";
     let groups: Vec<(&'static str, Vec<String>)> = REACTIONS
         .iter()
@@ -1138,10 +1502,53 @@ fn CommentItem(
                         view! { <span class="tag-progress" title=format!("{org} can see this comment")>{format!("Visible to {org}")}</span> }.into_any()
                     })}
                     {(top && resolved).then(|| view! { <span class="tag-done">"Resolved"</span> })}
+                    {c.edited_at.is_some().then(|| view! { <span class="leading-[1.5] text-faint" title=c.edited_at.clone().map(|e| format!("Edited {}", ui::ago(&e)))>"· edited"</span> })}
+                    {own.then(|| view! {
+                        <span class="relative ml-auto">
+                            <button type="button" class="size-8 -my-2 grid place-items-center rounded-full text-muted hover:text-fg hover:bg-hover" aria-label="Comment actions" aria-haspopup="menu"
+                                aria-expanded=move || menu_open.get().to_string() on:click=move |_| menu_open.update(|v| *v = !*v)>
+                                <Svg html=ui::fill(fill::DOTS, "size-3.5") />
+                            </button>
+                            <Show when=move || menu_open.get()>
+                                <div role="menu" aria-label="Comment" class="absolute right-0 top-full mt-1 z-20 w-[140px] rounded-xl bg-surface p-1 shadow-lg">
+                                    <button type="button" role="menuitem" class="w-full px-2.5 min-h-11 rounded text-left text-xs hover:bg-hover"
+                                        on:click=move |_| { menu_open.set(false); draft.set(body0.get_value()); editing.set(true); }>"Edit"</button>
+                                    <button type="button" role="menuitem" class="w-full px-2.5 min-h-11 rounded text-left text-xs text-delayed hover:bg-hover"
+                                        on:click=move |_| { menu_open.set(false); confirm_del.set(true); }>"Delete"</button>
+                                </div>
+                            </Show>
+                        </span>
+                    })}
                 </p>
-                {(!c.body.is_empty()).then(|| view! {
-                    <p class="text-xs leading-[1.5] text-fg whitespace-pre-wrap mt-1.5 break-words"><Mentions body=c.body.clone() users=users /></p>
-                })}
+                <Show when=move || confirm_del.get()>
+                    <div role="alert" class="mt-1.5 rounded-lg bg-surface px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
+                        <span class="flex-1">"Delete this comment?"</span>
+                        <button type="button" class="btn-ghost btn-sm" on:click=move |_| confirm_del.set(false)>"Cancel"</button>
+                        <button type="button" class="btn-secondary btn-sm text-delayed" autofocus on:click=move |_| { confirm_del.set(false); delete.run(()); }>"Delete"</button>
+                    </div>
+                </Show>
+                <Show when=move || editing.get() fallback={
+                    let body = c.body.clone();
+                    move || (!body.is_empty()).then(|| view! {
+                        <p class="text-xs leading-[1.5] text-fg whitespace-pre-wrap mt-1.5 break-words"><Mentions body=body.clone() users=users /></p>
+                    })
+                }>
+                    <form class="mt-1.5 space-y-2" on:submit=move |e: leptos::ev::SubmitEvent| {
+                        e.prevent_default();
+                        let v = draft.get_untracked();
+                        if v.trim().is_empty() { return; }
+                        editing.set(false);
+                        if v.trim() != body0.get_value().trim() { edit.run(v); }
+                    }>
+                        <textarea class="input min-h-[72px] text-xs" aria-label="Edit comment" use:focus_now prop:value=draft
+                            on:input=move |e| draft.set(event_target_value(&e))
+                            on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Escape" { e.stop_propagation(); editing.set(false); }></textarea>
+                        <div class="flex justify-end gap-2">
+                            <button type="button" class="btn-ghost btn-sm" on:click=move |_| editing.set(false)>"Cancel"</button>
+                            <button class="btn-primary btn-sm" disabled=move || draft.with(|d| d.trim().is_empty())>"Save"</button>
+                        </div>
+                    </form>
+                </Show>
                 {(!c.attachments.is_empty()).then(|| view! {
                     <div class="mt-2 space-y-1.5">{c.attachments.clone().into_iter().map(|a| view! { <FileCard f=a sub=None /> }).collect_view()}</div>
                 })}

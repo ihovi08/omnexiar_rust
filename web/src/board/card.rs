@@ -2,7 +2,7 @@
 //! left out when empty: title, labels, status (Blocked, due), meta (checklist, start date, comments), bottom row
 //! (priority control | timer pill and avatar), blocked reason. The timer pill tracks time without opening the task,
 //! and only the task's assignee can start it. Priority changes from the card. The "…" menu moves, assigns and archives.
-use super::{OpenId, OpenTask, Task};
+use super::{BoardUsers, OpenId, OpenTask, Task};
 use crate::task::TaskActions;
 use crate::ui::{self, toasts, Svg};
 use crate::{api, fill, mobile_shell, Avatar, Me};
@@ -218,6 +218,20 @@ where
             ctx.refresh.run(());
         });
     };
+    let people = use_context::<BoardUsers>().map(|u| u.0).unwrap_or_else(|| Signal::derive(Vec::new));
+    // Assign to anyone on the board (None: unassign); kept locally until the board reloads.
+    let assign_to = move |who: Option<(String, String)>| {
+        let before = assignee.get_untracked();
+        assignee.set(who.clone());
+        let tid = id.get_value();
+        spawn_local(async move {
+            match api::post::<Value, _>(&format!("/api/tasks/{tid}"), &json!({ "assigneeId": who.map(|w| w.0) })).await {
+                Ok(_) => ctx.refresh.run(()),
+                Err(e) if e.signed_out() => {}
+                Err(e) => { assignee.try_set(before); t.error(if e.error.is_empty() { "Couldn't assign the task".into() } else { e.error }) }
+            }
+        });
+    };
     let assign_me = move |then_start: bool| {
         let (Some(uid), Some(name)) = (my_id(), my_name()) else { return };
         let before = assignee.get_untracked();
@@ -303,7 +317,7 @@ where
     let open_card_menu = move |_| {
         if menu.with_untracked(|m| m.as_ref().is_some_and(|m| m.0 == "card")) { menu.set(None); return; }
         if let Some(b) = card_trigger.get_untracked() {
-            let rows = 4 + ctx.columns.with_value(|c| c.len());
+            let rows = 5 + ctx.columns.with_value(|c| c.len());
             menu.set(Some(("card", place_menu(&b, 240.0, rows as f64 * if coarse() { 44.0 } else { 36.0 } + 70.0))));
             focus_first();
         }
@@ -486,7 +500,33 @@ where
             // Menus (fixed, so the lane's scroll doesn't clip them).
             {move || menu.get().map(|(which, style)| {
                 let backdrop = view! { <div class="fixed inset-0 z-[55]" on:click=move |e| { e.stop_propagation(); menu.set(None); }></div> };
-                if which == "priority" {
+                if which == "assign" {
+                    let cur = assignee.get_untracked().map(|a| a.0);
+                    let list = people.get_untracked();
+                    view! {
+                        {backdrop}
+                        <div role="menu" id=menu_dom_id.clone() aria-label="Assign to" style=style class=format!("{MENU} max-h-[min(360px,70vh)] overflow-y-auto") tabindex="-1"
+                            on:keydown=move |e| menu_keys(&e, move || close_menu("card"))>
+                            <p class="px-2.5 pt-1 pb-1.5 text-xs font-semibold text-faint">"Assign to"</p>
+                            <button type="button" role="menuitemradio" aria-checked=cur.is_none().to_string() class=ROW autofocus=cur.is_none()
+                                on:click=move |_| { assign_to(None); close_menu("card"); }>
+                                <Svg html=ui::lucide(ui::lucide::USER_PLUS, "size-4 text-subtle") /><span class="flex-1">"Unassigned"</span>
+                            </button>
+                            {list.into_iter().map(|u| {
+                                let on = cur.as_deref() == Some(u.id.as_str());
+                                let (uid, name) = (u.id.clone(), u.name.clone());
+                                view! {
+                                    <button type="button" role="menuitemradio" aria-checked=on.to_string() class=ROW autofocus=on
+                                        on:click=move |_| { assign_to(Some((uid.clone(), name.clone()))); close_menu("card"); }>
+                                        <Avatar name=u.name.clone() size=20 photo=None />
+                                        <span class="flex-1 truncate">{u.name.clone()}</span>
+                                        {on.then(|| view! { <Svg html=ui::lucide_w(ui::lucide::CHECK, "size-4 text-brand-text", 2.5) /> })}
+                                    </button>
+                                }
+                            }).collect_view()}
+                        </div>
+                    }.into_any()
+                } else if which == "priority" {
                     view! {
                         {backdrop}
                         <div role="menu" id=menu_dom_id.clone() aria-label="Priority" style=style class=MENU tabindex="-1"
@@ -540,6 +580,17 @@ where
                             {(can_edit && !mine).then(|| view! {
                                 <button type="button" role="menuitem" class=ROW on:click=move |_| { close_menu("card"); assign_me(false) }>
                                     <Svg html=filled(USER_FILL, "size-4 text-subtle") /><span class="flex-1">"Assign to me"</span>
+                                </button>
+                            })}
+                            {can_edit.then(|| view! {
+                                <button type="button" role="menuitem" aria-haspopup="menu" class=ROW on:click=move |_| {
+                                    // Same place as the card menu, now listing the board's people.
+                                    let style = menu.with_untracked(|m| m.as_ref().map(|m| m.1.clone())).unwrap_or_default();
+                                    menu.set(Some(("assign", style)));
+                                    focus_first();
+                                }>
+                                    <Svg html=ui::lucide(ui::lucide::USERS, "size-4 text-subtle") /><span class="flex-1">"Assign to…"</span>
+                                    <Svg html=ui::lucide(ui::lucide::CHEVRON_RIGHT, "size-4 text-faint") />
                                 </button>
                             })}
                             {can_edit.then(|| {

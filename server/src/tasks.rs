@@ -68,9 +68,9 @@ pub async fn detail(State(state): State<Shared>, me: Me, Path(id): Path<String>)
         .bind(&id)
         .fetch_all(&state.db)
         .await?;
-    type C = (String, String, String, String, String, NaiveDateTime, bool, Option<String>, Option<NaiveDateTime>);
+    type C = (String, String, String, String, String, NaiveDateTime, bool, Option<String>, Option<NaiveDateTime>, Option<NaiveDateTime>);
     let comments: Vec<C> = sqlx::query_as(
-        r#"select c.id, c."authorId", a.name, a.role, c.body, c."createdAt", c.internal, c."parentId", c."resolvedAt"
+        r#"select c.id, c."authorId", a.name, a.role, c.body, c."createdAt", c.internal, c."parentId", c."resolvedAt", c."editedAt"
            from "Comment" c join "User" a on a.id = c."authorId" where c."taskId" = $1 order by c."createdAt""#,
     )
     .bind(&id)
@@ -90,7 +90,7 @@ pub async fn detail(State(state): State<Shared>, me: Me, Path(id): Path<String>)
     .await?;
     let comments: Vec<Value> = comments
         .into_iter()
-        .map(|(cid, author_id, author, role, body, at, internal, parent, resolved)| {
+        .map(|(cid, author_id, author, role, body, at, internal, parent, resolved, edited)| {
             let rs: Vec<Value> = reactions.iter().filter(|r| r.0 == cid).map(|r| json!({ "userId": r.1, "emoji": r.2 })).collect();
             let fs: Vec<Value> = files
                 .iter()
@@ -98,7 +98,7 @@ pub async fn detail(State(state): State<Shared>, me: Me, Path(id): Path<String>)
                 .map(|f| json!({ "id": f.0, "name": f.2, "mime": f.3, "kind": f.4, "size": f.5 }))
                 .collect();
             json!({ "id": cid, "authorId": author_id, "author": author, "authorRole": role, "body": body, "createdAt": iso(Some(at)), "internal": internal,
-                    "parentId": parent, "resolvedAt": iso(resolved), "reactions": rs, "attachments": fs })
+                    "parentId": parent, "resolvedAt": iso(resolved), "editedAt": iso(edited), "reactions": rs, "attachments": fs })
         })
         .collect();
     type E = (String, String, NaiveDateTime, Option<NaiveDateTime>, i32, String);
@@ -968,4 +968,120 @@ pub async fn stop_timer(State(state): State<Shared>, me: Me, body: axum::body::B
     let at = body.stopped_at.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok()).map(|d| d.naive_utc());
     let saved = shared::stop_running(&state.db, &me.id, at).await?;
     Ok(Json(json!({ "ok": if saved { "Timer stopped" } else { "Timer under a minute was not saved" }, "saved": saved })))
+}
+
+
+// ───────────── comment edit / delete ─────────────
+
+#[derive(Deserialize)]
+pub struct EditComment {
+    body: String,
+}
+
+/// The author's own comment: the text changes and it shows "edited".
+pub async fn edit_comment(State(state): State<Shared>, me: Me, Path(id): Path<String>, Json(body): Json<EditComment>) -> ApiResult<Value> {
+    let text = body.body.trim().to_string();
+    if text.is_empty() { return Err(ApiError::bad("Write something, or delete the comment")); }
+    if text.chars().count() > 5000 { return Err(ApiError::bad("Keep the comment to 5,000 characters or fewer")); }
+    let author: Option<(String,)> = sqlx::query_as(r#"select "authorId" from "Comment" where id = $1"#).bind(&id).fetch_optional(&state.db).await?;
+    let Some((author,)) = author else { return Err(ApiError::bad("That comment no longer exists")) };
+    if author != me.id { return Err(ApiError::forbidden("You can only edit your own comments")); }
+    comment_task(&state, &me, &id).await?;
+    sqlx::query(r#"update "Comment" set body = $2, "editedAt" = $3 where id = $1"#).bind(&id).bind(&text).bind(util::now()).execute(&state.db).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The author's own comment, when nobody has replied to it (a delete would take the replies with it).
+pub async fn delete_comment(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
+    let author: Option<(String,)> = sqlx::query_as(r#"select "authorId" from "Comment" where id = $1"#).bind(&id).fetch_optional(&state.db).await?;
+    let Some((author,)) = author else { return Ok(Json(json!({ "ok": true }))) };
+    if author != me.id { return Err(ApiError::forbidden("You can only delete your own comments")); }
+    comment_task(&state, &me, &id).await?;
+    let (replies,): (i64,) = sqlx::query_as(r#"select count(*) from "Comment" where "parentId" = $1"#).bind(&id).fetch_one(&state.db).await?;
+    if replies > 0 { return Err(ApiError::bad("This comment has replies, so it can't be deleted. Edit it instead.")); }
+    sqlx::query(r#"delete from "Comment" where id = $1"#).bind(&id).execute(&state.db).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// ───────────── duplicate / move to another board ─────────────
+
+/// A copy in the same column, at the bottom: fields, checklist (not ticked) and custom fields; no comments or time.
+pub async fn duplicate(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
+    let b = task_board(&state, &id).await?;
+    assert_edit(&state, &me, &b).await?;
+    type T = (String, String, Option<String>, String, Option<NaiveDateTime>, Option<NaiveDateTime>, Option<i32>, Option<String>, bool, Option<String>, Option<NaiveDateTime>);
+    let (column_id, title, description, priority, due, start, estimate, labels, hidden, assignee, archived): T = sqlx::query_as(
+        r#"select "columnId", title, description, priority, "dueDate", "startDate", "estimateMinutes", labels, "clientHidden", "assigneeId", "archivedAt" from "Task" where id = $1"#,
+    ).bind(&id).fetch_one(&state.db).await?;
+    if archived.is_some() { return Err(ApiError::bad("This task is archived. Restore it first.")); }
+    let copy_title: String = format!("{title} (copy)").chars().take(200).collect();
+    let new_id = util::new_id();
+    let now = util::now();
+    let mut tx = state.db.begin().await?;
+    let (max,): (Option<f64>,) = sqlx::query_as(r#"select max(position) from "Task" where "columnId" = $1"#).bind(&column_id).fetch_one(&mut *tx).await?;
+    sqlx::query(
+        r#"insert into "Task" (id, "boardId", "columnId", title, description, position, priority, "dueDate", "startDate", "estimateMinutes", labels,
+             "clientHidden", "assigneeId", "createdById", "createdAt", "updatedAt")
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15)"#,
+    )
+    .bind(&new_id).bind(&b.id).bind(&column_id).bind(&copy_title).bind(&description).bind(max.unwrap_or(0.0) + 1000.0).bind(&priority)
+    .bind(due).bind(start).bind(estimate).bind(&labels).bind(hidden).bind(&assignee).bind(&me.id).bind(now)
+    .execute(&mut *tx).await?;
+    let items: Vec<(String, i32)> = sqlx::query_as(r#"select text, position from "ChecklistItem" where "taskId" = $1 order by position"#).bind(&id).fetch_all(&mut *tx).await?;
+    for (text, pos) in items {
+        sqlx::query(r#"insert into "ChecklistItem" (id, "taskId", text, done, position) values ($1, $2, $3, false, $4)"#)
+            .bind(util::new_id()).bind(&new_id).bind(text).bind(pos).execute(&mut *tx).await?;
+    }
+    sqlx::query(r#"insert into "TaskFieldValue" ("taskId", "fieldId", value) select $2, "fieldId", value from "TaskFieldValue" where "taskId" = $1"#)
+        .bind(&id).bind(&new_id).execute(&mut *tx).await?;
+    let (column_name,): (String,) = sqlx::query_as(r#"select name from "Column" where id = $1"#).bind(&column_id).fetch_one(&mut *tx).await?;
+    log_activity(&mut *tx, &new_id, &b.id, Some(&me.id), "CREATED", Some(json!({ "column": column_name }))).await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "id": new_id, "boardId": b.id })))
+}
+
+/// Boards this task can move to: every open board (not a project) the person can edit, other than its own.
+pub async fn move_targets(State(state): State<Shared>, me: Me, Path(id): Path<String>) -> ApiResult<Value> {
+    let b = task_board(&state, &id).await?;
+    assert_edit(&state, &me, &b).await?;
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        r#"select b.id, b.name, p.name from "Board" b left join "Board" p on p.id = b."parentBoardId"
+           where b."parentBoardId" is not null and b."archivedAt" is null and b.id <> $1 order by p.name nulls last, b.name limit 300"#,
+    ).bind(&b.id).fetch_all(&state.db).await?;
+    let mut out = vec![];
+    for (bid, name, project) in rows {
+        let Some(board) = load_board(&state, &bid).await? else { continue };
+        if assert_edit(&state, &me, &board).await.is_err() { continue; }
+        out.push(json!({ "id": bid, "name": name, "project": project }));
+    }
+    Ok(Json(json!({ "boards": out })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveBoard {
+    board_id: String,
+}
+
+/// Into the first column of another board, at the bottom. Custom field values belong to the old board and go.
+pub async fn move_board(State(state): State<Shared>, me: Me, Path(id): Path<String>, Json(body): Json<MoveBoard>) -> ApiResult<Value> {
+    let from = task_board(&state, &id).await?;
+    assert_edit(&state, &me, &from).await?;
+    if body.board_id == from.id { return Err(ApiError::bad("The task is already on that board")); }
+    let to = load_board(&state, &body.board_id).await?.ok_or_else(|| ApiError::not_found("Board not found"))?;
+    if to.parent_board_id.is_none() { return Err(ApiError::bad("Choose a board, not a project")); }
+    if to.archived_at.is_some() { return Err(ApiError::bad("That board is archived")); }
+    assert_edit(&state, &me, &to).await?;
+    let archived: (Option<NaiveDateTime>,) = sqlx::query_as(r#"select "archivedAt" from "Task" where id = $1"#).bind(&id).fetch_one(&state.db).await?;
+    if archived.0.is_some() { return Err(ApiError::bad("This task is archived. Restore it first.")); }
+    let first: Option<(String,)> = sqlx::query_as(r#"select id from "Column" where "boardId" = $1 order by position limit 1"#).bind(&to.id).fetch_optional(&state.db).await?;
+    let Some((column_id,)) = first else { return Err(ApiError::bad("That board has no columns yet")) };
+    let mut tx = state.db.begin().await?;
+    let (max,): (Option<f64>,) = sqlx::query_as(r#"select max(position) from "Task" where "columnId" = $1"#).bind(&column_id).fetch_one(&mut *tx).await?;
+    sqlx::query(r#"update "Task" set "boardId" = $2, "columnId" = $3, position = $4, "updatedAt" = $5 where id = $1"#)
+        .bind(&id).bind(&to.id).bind(&column_id).bind(max.unwrap_or(0.0) + 1000.0).bind(util::now()).execute(&mut *tx).await?;
+    sqlx::query(r#"delete from "TaskFieldValue" where "taskId" = $1"#).bind(&id).execute(&mut *tx).await?;
+    log_activity(&mut *tx, &id, &to.id, Some(&me.id), "MOVED", Some(json!({ "from": from.name, "to": to.name }))).await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "boardId": to.id })))
 }

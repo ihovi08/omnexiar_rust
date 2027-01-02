@@ -86,7 +86,7 @@ fn replace_query(key: &str, val: Option<&str>) {
 
 /// Opens a task's drawer (cards, archived list).
 #[derive(Clone, Copy)]
-struct OpenTask(Callback<String>);
+pub(crate) struct OpenTask(pub(crate) Callback<String>);
 /// The task open in the modal (its card shows as selected).
 #[derive(Clone, Copy)]
 struct OpenId(RwSignal<Option<String>>);
@@ -97,7 +97,7 @@ struct AddingIn(RwSignal<Option<String>>);
 struct SettingsOpen(RwSignal<bool>);
 /// People who can be assigned (quick-add @name).
 #[derive(Clone, Copy)]
-struct BoardUsers(Signal<Vec<task::User>>);
+pub(super) struct BoardUsers(pub(super) Signal<Vec<task::User>>);
 
 /// PRIORITY_STYLE (src/lib/constants.ts).
 fn priority_tone(p: &str) -> &'static str {

@@ -371,6 +371,11 @@ async fn main() {
         .route("/tasks/{id}/comments", post(tasks::add_comment))
         .route("/comments/{id}/resolve", post(tasks::resolve_comment))
         .route("/comments/{id}/react", post(tasks::react))
+        .route("/comments/{id}/edit", post(tasks::edit_comment))
+        .route("/comments/{id}/delete", post(tasks::delete_comment))
+        .route("/tasks/{id}/duplicate", post(tasks::duplicate))
+        .route("/tasks/{id}/move-targets", get(tasks::move_targets))
+        .route("/tasks/{id}/move-board", post(tasks::move_board))
         .route("/tasks/{id}/timer/start", post(tasks::start_timer))
         .route("/timer/stop", post(tasks::stop_timer))
         // Times
