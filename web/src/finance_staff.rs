@@ -173,6 +173,10 @@ pub(crate) fn RecordDialog(
     let today = s(&p, "today");
     let cur = s(&p, "currency");
     let amount = RwSignal::new(s(&p, "dueAmount"));
+    // Still due, to warn about part and over-payments as you type (same hint as invoices).
+    let due_cents = fm::money_cents(&s(&p, "dueAmount")).unwrap_or(0);
+    let cur2 = cur.clone();
+    let over = move || amount.with(|a| fm::money_cents(a)).is_some_and(|c| due_cents > 0 && c > due_cents);
     let date = RwSignal::new(today.clone());
     let reference = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
@@ -207,7 +211,13 @@ pub(crate) fn RecordDialog(
                     <div class="flex flex-col gap-1.5">
                         <label class="label" for=a_id.clone()>{format!("Amount ({cur})")}</label>
                         <input id=a_id class="input" inputmode="decimal" prop:value=amount on:input=move |e| amount.set(event_target_value(&e)) />
-                        {move || amount.with(|a| fm::money_problem(a)).map(|m| view! { <p class="text-xs text-delayed">{m}</p> })}
+                        {move || amount.with(|a| fm::money_problem(a)).map(|m| view! { <p class="text-xs text-delayed">{m}</p> }.into_any()).or_else(|| {
+                            let c = amount.with(|a| fm::money_cents(a))?;
+                            if due_cents <= 0 || c <= 0 { return None; }
+                            if c > due_cents { Some(view! { <p class="text-xs text-delayed">{format!("That’s more than the {} still due", fm::money(due_cents, &cur2, true))}</p> }.into_any()) }
+                            else if c < due_cents { Some(view! { <p class="text-xs text-muted">{format!("Part payment · {} still due after this", fm::money(due_cents - c, &cur2, true))}</p> }.into_any()) }
+                            else { None }
+                        })}
                     </div>
                     <div class="flex flex-col gap-1.5">
                         <label class="label" for=d_id.clone()>"Paid on"</label>
@@ -221,7 +231,7 @@ pub(crate) fn RecordDialog(
                 {move || error.get().map(|m| view! { <p role="alert" class="text-xs leading-[1.5] text-delayed">{m}</p> })}
                 <div class="flex flex-wrap justify-end gap-2 pt-1 max-md:flex-col-reverse">
                     <button type="button" class=format!("btn-secondary {PHONE_BTN}") on:click=move |_| close.run(())>"Cancel"</button>
-                    <button type="submit" class=format!("btn-primary {PHONE_BTN}") disabled=move || pending.get()>
+                    <button type="submit" class=format!("btn-primary {PHONE_BTN}") disabled=move || pending.get() || over()>
                         {move || if pending.get() { "Saving…" } else if first { "Approve and record" } else { "Record payment" }}
                     </button>
                 </div>
@@ -242,6 +252,7 @@ pub(crate) fn PayerActions(p: Value, kind: &'static str, reload: Callback<()>) -
     let busy = RwSignal::new(false);
     let dialog = RwSignal::new(false);
     let asking = RwSignal::new(false);
+    let approving = RwSignal::new(false);
     let base = format!("/api/{kind}/{id}");
     let (name, prompt_title, prefix) = if kind == "bills" {
         (s(&p, "number"), format!("Send {} back", s(&p, "number")), "bp")
@@ -267,11 +278,19 @@ pub(crate) fn PayerActions(p: Value, kind: &'static str, reload: Callback<()>) -
     let refresh = format!("/api/{}/{}/refresh", if kind == "bills" { "bill-payments" } else { "payouts" }, s(&wise_pending, "id"));
     let (b5, b6) = (base.clone(), base.clone());
     let due_text = s(&p, "dueText");
+    let name_c = name.clone();
+    let approve_body = format!("{} · {}. They're told it's approved and will be paid.", if kind == "bills" { s(&p, "total") } else { s(&p, "amount") }, s(&p, "sub"));
     view! {
         <div class="flex flex-wrap gap-2 max-md:flex-col">
+            // Approving tells the person it will be paid, so it asks first, with the amount and who it's for.
+            {move || approving.get().then(|| { let b1 = b1.clone(); view! {
+                <ui::Confirm title=format!("Approve {name_c}?") body=approve_body.clone() confirm_label="Approve"
+                    on_confirm=Callback::new(move |_| { approving.set(false); run(t, format!("{b1}/approve"), json!({}), busy, done); })
+                    on_cancel=Callback::new(move |_| approving.set(false)) />
+            } })}
             {waiting.then(|| view! {
                 <button type="button" class=format!("btn-primary btn-sm {PHONE_BTN}") disabled=move || busy.get()
-                    on:click=move |_| run(t, format!("{b1}/approve"), json!({}), busy, done)>"Approve"</button>
+                    on:click=move |_| approving.set(true)>"Approve"</button>
                 <button type="button" class=format!("btn-secondary btn-sm {PHONE_BTN}") disabled=move || busy.get()
                     on:click=move |_| if can_wise { wise_open.set(true) } else { dialog.set(true) }>{if can_wise { "Approve and pay with Wise" } else { "Approve and record payment" }}</button>
             })}

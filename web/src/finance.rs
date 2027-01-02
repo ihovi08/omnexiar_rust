@@ -269,13 +269,13 @@ fn InvoicesTab(d: Value, options: Value, reload: Callback<()>, new_open: RwSigna
                             <caption class="sr-only">{if filter == "all" { "Invoices".to_string() } else { format!("Invoices · {}", label_of(&filter)) }}</caption>
                             <thead class="bg-surface-2">
                                 <tr class="border-b border-line">
-                                    <th scope="col" class="th-cell text-left py-3 pl-5 pr-1.5 w-[156px]">"Invoice"</th>
-                                    <th scope="col" class="th-cell text-left py-3 px-1.5">"Client / project"</th>
-                                    <th scope="col" class="th-cell text-left py-3 px-1.5 w-[142px]">"Period"</th>
-                                    <th scope="col" class="th-cell text-left py-3 px-1.5 w-[112px]">"Amount ex VAT"</th>
-                                    <th scope="col" class="th-cell text-left py-3 px-1.5 w-[102px]">"Status"</th>
-                                    <th scope="col" class="th-cell text-left py-3 pl-1.5 pr-1.5 w-[84px]">"Due"</th>
-                                    <th scope="col" class="th-cell py-3 pl-1.5 pr-5 w-[64px]"><span class="sr-only">"Actions"</span></th>
+                                    <th scope="col" class="th-cell text-left py-3 pl-5 pr-1.5 w-[128px]">"Invoice"</th>
+                                    <th scope="col" class="th-cell text-left py-3 px-1.5 min-w-[200px]">"Client"</th>
+                                    <th scope="col" class="th-cell text-left py-3 px-1.5 w-[120px]">"Period"</th>
+                                    <th scope="col" class="th-cell text-left py-3 px-1.5 w-[104px]">"Ex VAT"</th>
+                                    <th scope="col" class="th-cell text-left py-3 px-1.5 w-[96px]">"Status"</th>
+                                    <th scope="col" class="th-cell text-left py-3 pl-1.5 pr-1.5 w-[72px]">"Due"</th>
+                                    <th scope="col" class="th-cell py-3 pl-1.5 pr-5 w-[60px]"><span class="sr-only">"Actions"</span></th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -283,6 +283,7 @@ fn InvoicesTab(d: Value, options: Value, reload: Callback<()>, new_open: RwSigna
                                     let id = s(r, "id");
                                     let num = s(r, "number");
                                     let edit_label = format!("Edit {num}");
+                                    let open_label = format!("Open {num}");
                                     let active = id == selected;
                                     view! {
                                         <tr class=if active { "border-t border-line first:border-t-0 relative bg-brand-subtle" } else { "border-t border-line first:border-t-0 relative hover:bg-surface-2/60" }>
@@ -290,16 +291,17 @@ fn InvoicesTab(d: Value, options: Value, reload: Callback<()>, new_open: RwSigna
                                                 <A href=href(&f2, Some(&id)) scroll=false attr:aria-current=active.then_some("true")
                                                     attr:class="after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-focus focus-visible:after:-outline-offset-2">{num}</A>
                                             </td>
-                                            <td class="px-1.5 py-4"><span class="block text-sm leading-[1.5] font-semibold truncate">{s(r, "client")}</span><span class="block leading-[1.5] text-faint mt-0.5 truncate">{s(r, "project")}</span></td>
+                                            <td class="px-1.5 py-4"><span class="block text-sm leading-[1.5] font-semibold truncate">{s(r, "client")}</span><span class="block leading-[1.5] text-faint mt-0.5 line-clamp-2">{s(r, "project")}</span></td>
                                             <td class="px-1.5 py-4 leading-[1.5] text-muted truncate">{s(r, "period")}</td>
                                             <td class="px-1.5 py-4 font-medium leading-[1.3] tabular-nums">{s(r, "amount")}
                                                 {r["partDue"].as_str().map(|p| view! { <span class="block text-faint font-normal leading-[1.5]">{p.to_string()}</span> })}</td>
                                             <td class="px-1.5 py-4"><span class=s(r, "tagClass")>{s(r, "tag")}</span></td>
                                             <td class=if b(r, "overdue") { "pl-1.5 pr-1.5 py-4 leading-[1.5] whitespace-nowrap text-delayed" } else { "pl-1.5 pr-1.5 py-4 leading-[1.5] whitespace-nowrap text-muted" }>{s(r, "due")}</td>
                                             <td class="pl-1.5 pr-5 py-4 leading-[1.5] whitespace-nowrap text-right">
-                                                {b(r, "draft").then(|| view! {
-                                                    <A href=format!("/finance/invoices/{id}") attr:class="relative z-10 inline-flex items-center min-h-11 text-brand-text font-medium hover:underline" attr:aria-label=edit_label>"Edit"</A>
-                                                })}
+                                                // Every invoice opens: drafts in the editor, the rest on their read-only page.
+                                                {let draft = b(r, "draft"); let label = if draft { edit_label } else { open_label }; view! {
+                                                    <A href=format!("/finance/invoices/{id}") attr:class="relative z-10 inline-flex items-center min-h-11 text-brand-text font-medium hover:underline" attr:aria-label=label>{if draft { "Edit" } else { "Open" }}</A>
+                                                }}
                                             </td>
                                         </tr>
                                     }
@@ -359,6 +361,7 @@ fn InvoicePanel(p: Value, reload: Callback<()>) -> impl IntoView {
     let dlg = RwSignal::new(Dlg::None);
     let pending = RwSignal::new(false);
     let lines = arr(&p, "lines");
+    let n_lines = lines.len();
     let lines_view = move |p: &Value| view! {
         <div class="flex gap-2 eyebrow"><span class="flex-1">"Item"</span><span class="w-[96px] text-right">{s(p, "lineHead")}</span><span class="w-[72px] text-right">"Amount"</span></div>
         <ul class="flex flex-col gap-4">
@@ -425,6 +428,13 @@ fn InvoicePanel(p: Value, reload: Callback<()>) -> impl IntoView {
                 });
             });
             let pdf2 = pdf.clone();
+            let reminding = RwSignal::new(false);
+            let open_href = format!("/finance/invoices/{id}");
+            let number_c = number.clone();
+            let remind_body = {
+                let last = arr(&p, "reminders").last().map(|r| format!(" Last reminder: {}.", s(r, "v"))).unwrap_or_else(|| " No reminder sent yet.".into());
+                format!("It emails the client's billing contact: {} due · {} {}.{last}", s(&p, "balance"), s(&due, "k"), s(&due, "v"))
+            };
             let more_label = format!("More actions for {number}");
             view! {
                 <p class="text-xs leading-[1.5] text-faint">{s(&p, "sent")}</p>
@@ -450,14 +460,28 @@ fn InvoicePanel(p: Value, reload: Callback<()>) -> impl IntoView {
                 {row("Paid so far".into(), s(&p, "paidSoFar"), None, None, false)}
                 {p["credited"].as_str().map(|c| row("Credited".into(), c.to_string(), None, None, false))}
                 <div class="flex items-baseline font-semibold"><span class="flex-1 text-sm leading-[1.5]">"Balance due"</span><span class="text-base leading-[1.4] tabular-nums">{s(&p, "balance")}</span></div>
+                // What was billed, folded away under the money summary.
+                <details class="group">
+                    <summary class="list-none cursor-pointer flex items-center gap-2 min-h-11 -my-2 text-sm font-medium">
+                        <span class="flex-1">{format!("Items ({n_lines})")}</span>
+                        <Svg html=ui::lucide(ui::lucide::CHEVRON_DOWN, "size-4 text-muted group-open:rotate-180") />
+                    </summary>
+                    <div class="flex flex-col gap-4 pt-3">{lines_view(&p)}</div>
+                </details>
                 {history(&p)}
                 <p class="text-xs leading-[1.5] text-faint">{s(&p, "clientNote")}</p>
                 <div class="flex flex-wrap items-center gap-2">
                     <button type="button" class="btn-secondary btn-sm" disabled=move || pending.get() || !has_email
-                        title=(!has_email).then_some("Add a billing email for this client first") on:click=move |_| remind.run(())>"Send reminder"</button>
+                        title=(!has_email).then_some("Add a billing email for this client first") on:click=move |_| reminding.set(true)>"Send reminder"</button>
+                    // A reminder emails the client, so it asks first: for what, and when the last one went.
+                    {move || reminding.get().then(|| view! {
+                        <ui::Confirm title=format!("Send a reminder for {number_c}?") body=remind_body.clone() confirm_label="Send reminder"
+                            on_confirm=Callback::new(move |_| { reminding.set(false); remind.run(()); }) on_cancel=Callback::new(move |_| reminding.set(false)) />
+                    })}
                     <button type="button" class="btn-primary btn-sm" disabled=move || pending.get() on:click=move |_| dlg.set(Dlg::Pay)>"Record payment"</button>
                     {more_menu(more_label, "w-[230px]", true, move |close| view! {
-                        <a role="menuitem" class=MENU_ITEM href=pdf2.clone() target="_blank" rel="noopener external" on:click=move |_| close.run(())>"Preview PDF"</a>
+                        <a role="menuitem" class=MENU_ITEM href=open_href.clone() on:click=move |_| close.run(())>"Open invoice page"</a>
+                        <a role="menuitem" class=MENU_ITEM href=pdf2.clone() target="_blank" rel="noopener external" on:click=move |_| close.run(())>"Download PDF"</a>
                         <button role="menuitem" type="button" class=MENU_ITEM disabled=move || pending.get() on:click=move |_| { close.run(()); dlg.set(Dlg::MarkPaid); }>"Mark as paid in full"</button>
                         <button role="menuitem" type="button" class=MENU_ITEM disabled=move || pending.get() on:click=move |_| { close.run(()); dup.run(()); }>"Duplicate"</button>
                         <div class="h-px bg-line my-0.5"></div>
@@ -545,8 +569,9 @@ fn InvoicePanel(p: Value, reload: Callback<()>) -> impl IntoView {
                 <span class=s(&p, "tagClass")>{s(&p, "tag")}</span>
             </div>
             {body}
+            // Inside the panel: a dialog placed straight in the stretching row would be stretched to full height.
+            {dialogs}
         </section>
-        {dialogs}
     }
 }
 

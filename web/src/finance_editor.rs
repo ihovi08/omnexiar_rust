@@ -103,6 +103,8 @@ fn Editor(d: Value, reload: Callback<()>, open_send: bool) -> impl IntoView {
     let pending = RwSignal::new(false);
     let saving = RwSignal::new(false);
     let send_open = RwSignal::new(open_send && !ro);
+    // "Mark as sent" opens Send with "I'll send it myself" chosen, so it never emails the client by accident.
+    let myself = RwSignal::new(false);
     let confirm_delete = RwSignal::new(false);
     let add_field = RwSignal::new(false);
     let key_seq = StoredValue::new(0u32);
@@ -146,11 +148,29 @@ fn Editor(d: Value, reload: Callback<()>, open_send: bool) -> impl IntoView {
     // save(quiet): true when saved. Quiet saves come before adding hours, downloading or marking as sent.
     let save = move |quiet: bool| async move {
         let id = id_sv.get_value();
-        match call(t, format!("/api/invoices/{id}"), payload()).await {
-            Some(r) => { dirty.set(false); if !quiet { t.success(s(&r, "ok")); } true }
+        let sent = payload();
+        match call(t, format!("/api/invoices/{id}"), sent.clone()).await {
+            Some(r) => {
+                // Anything typed while the save was on its way stays unsaved (and autosaves next).
+                if payload() == sent { dirty.try_set(false); } else { dirty.try_set(true); }
+                if !quiet { t.success(s(&r, "ok")); }
+                true
+            }
             None => false,
         }
     };
+    // Autosave: a draft saves itself 0.8 s after the last change, so leaving the page never loses edits.
+    let edit_seq = StoredValue::new(0u64);
+    Effect::new(move |_| {
+        if ro || !dirty.get() { return; }
+        let n = edit_seq.get_value() + 1;
+        edit_seq.set_value(n);
+        set_timeout(move || {
+            if edit_seq.try_get_value() != Some(n) || dirty.try_get_untracked() != Some(true) || saving.try_get_untracked() == Some(true) { return; }
+            saving.set(true);
+            spawn_local(async move { save(true).await; saving.try_set(false); });
+        }, std::time::Duration::from_millis(800));
+    });
     let touch = move || dirty.set(true);
     let set_line = move |key: String, f: Box<dyn Fn(&mut Line)>| { lines.update(|ls| if let Some(l) = ls.iter_mut().find(|l| l.key == key) { f(l) }); dirty.set(true); };
     let default_vat = vat_rates.iter().find(|r| r.is_default).or(vat_rates.first()).map(|r| r.id.clone()).unwrap_or_default();
@@ -226,7 +246,8 @@ fn Editor(d: Value, reload: Callback<()>, open_send: bool) -> impl IntoView {
                 <button role="menuitem" type="button" class=MENU_ITEM disabled=move || !dirty.get() || pending.get()
                     on:click=move |_| { close.run(()); pending.set(true); spawn_local(async move { save(false).await; reload.run(()); pending.try_set(false); }); }>
                     {move || if dirty.get() { "Save draft" } else { "Draft saved" }}</button>
-                <button role="menuitem" type="button" class=MENU_ITEM disabled=move || pending.get() on:click=move |_| { close.run(()); send_open.set(true); }>"Mark as sent"</button>
+                <button role="menuitem" type="button" class=MENU_ITEM disabled=move || pending.get() || blocked.get() title=move || blocked.get().then_some("Fill the required fields first")
+                    on:click=move |_| { close.run(()); myself.set(true); send_open.set(true); }>"Mark as sent"</button>
             })}
             <button role="menuitem" type="button" class=MENU_ITEM disabled=move || pending.get() on:click=move |_| { close.run(()); duplicate.run(()); }>"Duplicate"</button>
             <a role="menuitem" class=MENU_ITEM href=pdf_dl rel="external" download="" on:click=move |_| close.run(())>"Download PDF"</a>
@@ -312,7 +333,7 @@ fn Editor(d: Value, reload: Callback<()>, open_send: bool) -> impl IntoView {
                 });
             });
             view! { <SendDialog inv=inv.clone() client=client.clone() payment=payment.clone() number=number cur=cur.clone() total=Signal::derive({ let m5 = m5.clone(); move || m5(totals.get().total_cents) })
-                wise_links=wise_links pending=pending close=Callback::new(move |_| send_open.set(false)) download=download mark=mark email=email /> }
+                wise_links=wise_links myself=myself.get_untracked() pending=pending close=Callback::new(move |_| send_open.set(false)) download=download mark=mark email=email /> }
         })
     };
     let nav3 = navigate.clone();
@@ -326,7 +347,7 @@ fn Editor(d: Value, reload: Callback<()>, open_send: bool) -> impl IntoView {
                     <p class="text-sm leading-[1.5] text-muted mt-1"><A href=format!("/finance?inv={id}") attr:class="hover:underline">"Invoices"</A>{format!(" / {crumbs}")}</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
-                    {move || (dirty.get() && !ro).then(|| view! { <span class="text-xs text-muted" role="status">"Unsaved changes"</span> })}
+                    {move || (dirty.get() && !ro).then(|| view! { <span class="text-xs text-muted" role="status">"Saving changes…"</span> })}
                     {(!ro).then(|| view! {
                         <button type="button" class="btn-secondary btn-sm" disabled=move || !dirty.get() || saving.get() || pending.get() aria-live="polite"
                             on:click=move |_| { saving.set(true); spawn_local(async move { if save(false).await { reload.run(()); } saving.try_set(false); }); }>
@@ -337,7 +358,7 @@ fn Editor(d: Value, reload: Callback<()>, open_send: bool) -> impl IntoView {
                     {menu}
                     {(!ro).then(|| view! {
                         <button type="button" class="btn-primary btn-sm" disabled=move || blocked.get() || pending.get() title=move || blocked.get().then_some("Fill the required fields first")
-                            on:click=move |_| send_open.set(true)>"Send"</button>
+                            on:click=move |_| { myself.set(false); send_open.set(true); }>"Send"</button>
                     })}
                 </div>
             </div>
@@ -472,7 +493,46 @@ fn Editor(d: Value, reload: Callback<()>, open_send: bool) -> impl IntoView {
                             if reverse.get() { kv("Reverse charge · customer accounts for VAT".into(), m2(0)).into_any() }
                             else { tt.breakdown.iter().map(|g| kv(format!("{} on {}", fm::fmt_pct(g.pct), m2(g.net_cents)), m2(g.vat_cents))).collect_view().into_any() }
                         }}
-                        {(!ro).then(|| { let add = add_line.clone(); view! { <div class="flex items-center text-xs"><button type="button" class="h-11 -my-3 text-muted hover:text-fg" on:click=move |_| add("Discount")>"+ Add discount"</button><span class="flex-1"></span><span class="text-muted">"—"</span></div> } })}
+                        // Discount: an amount or a % of the lines so far, added as a line with a negative price.
+                        {(!ro).then(|| {
+                            let asking = RwSignal::new(false);
+                            let raw = RwSignal::new(String::new());
+                            let dv2 = default_vat.clone();
+                            let c3 = cur.clone();
+                            let apply = move || {
+                                let text = raw.get_untracked().trim().to_string();
+                                let positive: i64 = lines.with_untracked(|ls| ls.iter().map(|l| (l.qty * l.unit_cents as f64).round() as i64).filter(|c| *c > 0).sum());
+                                let (label, cents) = if let Some(p) = text.strip_suffix('%').and_then(|p| p.trim().parse::<f64>().ok()).filter(|p| *p > 0.0 && *p <= 100.0) {
+                                    (format!("Discount {}%", p), (positive as f64 * p / 100.0).round() as i64)
+                                } else if let Some(c) = fm::money_cents(&text).filter(|c| *c > 0) { ("Discount".to_string(), c) } else {
+                                    t.error("Type an amount like 250 or a percentage like 10%"); return;
+                                };
+                                if cents <= 0 { t.error("Add the lines to discount first"); return; }
+                                let k = key_seq.get_value() + 1;
+                                key_seq.set_value(k);
+                                lines.update(|ls| ls.push(Line { key: format!("new-{k}"), description: label, qty: 1.0, unit: "item".into(), unit_cents: -cents, vat_rate_id: dv2.clone(), user_id: None }));
+                                dirty.set(true);
+                                asking.set(false);
+                                raw.set(String::new());
+                            };
+                            let apply2 = apply.clone();
+                            let discount = move || lines.with(|ls| ls.iter().map(|l| (l.qty * l.unit_cents as f64).round() as i64).filter(|c| *c < 0).sum::<i64>());
+                            view! {
+                                <div class="flex items-center gap-2 text-xs min-h-11 -my-3">
+                                    {move || if asking.get() { let apply = apply2.clone(); view! {
+                                        <input class="input h-9 w-[160px]" aria-label="Discount: amount or %" placeholder="250 or 10%" prop:value=raw autofocus
+                                            on:input=move |e| raw.set(event_target_value(&e))
+                                            on:keydown=move |e| { if e.key() == "Enter" { e.prevent_default(); apply(); } else if e.key() == "Escape" { asking.set(false); } } />
+                                        <button type="button" class="btn-secondary btn-sm" on:click={let apply = apply2.clone(); move |_| apply()}>"Add"</button>
+                                        <button type="button" class="btn-ghost btn-sm" on:click=move |_| asking.set(false)>"Cancel"</button>
+                                    }.into_any() } else { view! {
+                                        <button type="button" class="h-11 text-muted hover:text-fg" on:click=move |_| asking.set(true)>"+ Add discount"</button>
+                                    }.into_any() }}
+                                    <span class="flex-1"></span>
+                                    <span class="text-muted tabular-nums">{move || { let d = discount(); if d < 0 { format!("−{}", fm::money(-d, &c3, true)) } else { "—".into() } }}</span>
+                                </div>
+                            }
+                        })}
                         <hr class="border-line" />
                         <div class="flex items-baseline font-semibold"><span class="flex-1 text-sm">"Total due"</span><span class="text-base tabular-nums">{move || m3(totals.get().total_cents)}</span></div>
                     </section>
@@ -612,10 +672,27 @@ fn VatPicker(rates: Vec<fm::VatRate>, value: String, disabled: bool, label: Stri
     };
     let list_id = format!("vat-{}", label.to_lowercase().replace(' ', "-"));
     let l2 = list_id.clone();
+    // The line table scrolls sideways, which clips anything positioned inside it, so the list is placed on the
+    // page (fixed) next to the button: below it when there is room, above it otherwise.
+    let btn = NodeRef::<leptos::html::Button>::new();
+    let place = RwSignal::new(String::new());
+    Effect::new(move |_| {
+        if !open.get() { return; }
+        let Some(b) = btn.get_untracked() else { return };
+        let r = b.get_bounding_client_rect();
+        let vh = leptos::prelude::window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(800.0);
+        let vw = leptos::prelude::window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1200.0);
+        let right = (vw - r.right()).max(8.0);
+        place.set(if vh - r.bottom() >= 340.0 || r.top() < 340.0 {
+            format!("top:{}px;right:{right}px", r.bottom() + 4.0)
+        } else {
+            format!("bottom:{}px;right:{right}px", vh - r.top() + 4.0)
+        });
+    });
     let v2 = value.clone();
     view! {
         <div class="relative">
-            <button type="button" role="combobox" aria-label=label.clone() aria-expanded=move || open.get().to_string() aria-haspopup="listbox" aria-controls=list_id.clone() disabled=disabled
+            <button type="button" node_ref=btn role="combobox" aria-label=label.clone() aria-expanded=move || open.get().to_string() aria-haspopup="listbox" aria-controls=list_id.clone() disabled=disabled
                 aria-activedescendant=move || open.get().then(|| format!("{l2}-{}", active.get())) on:click=move |_| open.update(|o| *o = !*o) on:keydown=on_key
                 class=move || format!("w-full h-control rounded-full border bg-surface-2 px-4 flex items-center gap-2 text-xs text-left disabled:opacity-60 {}", if open.get() { "border-focus border-2" } else { "border-line hover:border-line-strong" })>
                 <span class="flex-1 truncate">{shown}</span><Svg html=lucide(ui::lucide::CHEVRON_DOWN, "size-4 text-muted") />
@@ -625,14 +702,14 @@ fn VatPicker(rates: Vec<fm::VatRate>, value: String, disabled: bool, label: Stri
                 let lid = list_id.clone();
                 view! {
                     <div class="fixed inset-0 z-[60]" on:mousedown=move |_| open.set(false)></div>
-                    <div class="absolute right-0 bottom-full mb-1 z-[61] w-[260px] rounded-xl border border-line bg-surface shadow-elev-2 p-2">
+                    <div class="fixed z-[61] w-[260px] max-h-[320px] overflow-y-auto rounded-xl bg-surface-2 shadow-elev-2 p-2" style=move || place.get()>
                         <ul id=lid.clone() role="listbox" aria-label=label.clone() class="flex flex-col">
                             {rates.get_value().into_iter().enumerate().map(|(i, r)| {
                                 let sel = r.id == v;
                                 let name = match r.pct { None => "Exempt".to_string(), Some(p) => format!("{} {}", fm::fmt_pct(p), r.name.split(" (").next().unwrap_or(&r.name)) };
                                 view! {
                                     <li id=format!("{lid}-{i}") role="option" aria-selected=sel.to_string() on:mousedown=|e| e.prevent_default() on:click=move |_| pick(i) on:mouseenter=move |_| active.set(i)
-                                        class=move || if active.get() == i || sel { "flex items-center gap-2 rounded-lg px-3 py-2 min-h-11 cursor-pointer bg-surface-2" } else { "flex items-center gap-2 rounded-lg px-3 py-2 min-h-11 cursor-pointer" }>
+                                        class=move || if active.get() == i || sel { "flex items-center gap-2 rounded-lg px-3 py-2 min-h-11 cursor-pointer bg-hover" } else { "flex items-center gap-2 rounded-lg px-3 py-2 min-h-11 cursor-pointer" }>
                                         <span class="flex-1 min-w-0"><span class="block text-xs leading-[1.5]">{name}</span><span class="block text-xs leading-[1.5] text-muted">{r.desc.clone()}</span></span>
                                         {sel.then(|| view! { <span class="size-4 rounded-full bg-brand grid place-items-center" aria-hidden="true"><Svg html=ui::lucide_w(ui::lucide::CHECK, "size-3 text-white", 3.0) /></span> })}
                                     </li>
@@ -651,7 +728,7 @@ fn VatPicker(rates: Vec<fm::VatRate>, value: String, disabled: bool, label: Stri
 /// PDF (POST /api/invoices/{id}/email); otherwise "I'll send it myself": download the PDF, send it, then mark it sent.
 /// Cancelling changes nothing.
 #[component]
-fn SendDialog(inv: Value, client: Value, payment: Value, number: String, cur: String, total: Signal<String>, wise_links: bool, pending: RwSignal<bool>,
+fn SendDialog(inv: Value, client: Value, payment: Value, number: String, cur: String, total: Signal<String>, wise_links: bool, #[prop(optional)] myself: bool, pending: RwSignal<bool>,
     close: Callback<()>, download: Callback<()>, mark: Callback<String>, email: Callback<(String, bool, bool)>) -> impl IntoView {
     let start_to = match client["billingEmail"].as_str() {
         Some(e) => format!("{} <{e}>", client["billingContact"].as_str().unwrap_or(&s(&client, "name"))),
@@ -670,7 +747,7 @@ fn SendDialog(inv: Value, client: Value, payment: Value, number: String, cur: St
     spawn_local(async move {
         let ok = api::get::<Value>("/api/mail/status").await.map(|v| v["ready"].as_bool() == Some(true)).unwrap_or(false);
         ready.try_set(Some(ok));
-        by_email.try_set(ok);
+        by_email.try_set(ok && !myself);
     });
     let mail_ok = move || ready.get() == Some(true);
     let has_address = move || to.with(|x| x.contains('@'));
