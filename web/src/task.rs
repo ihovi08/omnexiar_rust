@@ -722,8 +722,8 @@ where
                                         <button role="checkbox" aria-checked=done.to_string() disabled=read_only
                                             on:click=move |_| write(format!("/api/checklist/{cid}"), json!({ "done": !done }), false)
                                             class="flex-1 min-w-0 min-h-11 flex items-center gap-2 text-left">
-                                            <span class=if done { "size-4 rounded-full border-2 border-focus grid place-items-center shrink-0" } else { "size-4 rounded-full border border-line-strong shrink-0" } aria-hidden="true">
-                                                {done.then(|| view! { <Svg html=lucide_w(lucide::CHECK, "size-2.5 text-brand-text", 4.0) /> })}
+                                            <span class=if done { "size-5 rounded-full bg-brand grid place-items-center shrink-0" } else { "size-5 rounded-full bg-white/15 shrink-0" } aria-hidden="true">
+                                                {done.then(|| view! { <Svg html=lucide_w(lucide::CHECK, "size-3 text-white", 4.0) /> })}
                                             </span>
                                             <span class=if done { "line-through text-faint text-sm leading-[1.5]" } else { "text-sm leading-[1.5]" }>{i.text.clone()}</span>
                                         </button>

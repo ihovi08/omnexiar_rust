@@ -375,10 +375,10 @@ fn prepare_upload(file: web_sys::File, done: impl Fn(Result<(String, String, f64
 
 fn check_box(checked: RwSignal<bool>, body: AnyView) -> impl IntoView {
     view! {
-        <label class="flex gap-2 text-sm leading-[1.5] text-fg items-start py-3 cursor-pointer">
+        <label class="flex gap-3 text-sm leading-[1.5] text-fg items-start py-3 min-h-11 cursor-pointer">
             <input type="checkbox" class="peer sr-only" prop:checked=move || checked.get() on:change=move |e| checked.set(event_target_checked(&e)) />
-            <span class=move || format!("mt-0.5 size-4 shrink-0 rounded grid place-items-center peer-focus-visible:ring-2 peer-focus-visible:ring-focus {}", if checked.get() { "bg-brand" } else { "border border-line-strong" })>
-                {move || checked.get().then(|| view! { <span class="text-xs text-white font-bold">"✓"</span> })}
+            <span class=move || format!("-mt-px size-[22px] shrink-0 rounded-md grid place-items-center peer-focus-visible:ring-2 peer-focus-visible:ring-focus {}", if checked.get() { "bg-brand" } else { "bg-hover" })>
+                {move || checked.get().then(|| view! { <span class="text-sm text-white font-bold">"✓"</span> })}
             </span>
             <span class="max-w-[582px]">{body}</span>
         </label>

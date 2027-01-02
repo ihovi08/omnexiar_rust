@@ -18,6 +18,12 @@ fn m_due(due: &Option<String>, today: &str) -> Option<(String, &'static str)> {
     })
 }
 
+// Actions-sheet icons (Lucide), so every row has the same icon tile.
+const I_MOVE: &str = r#"<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>"#;
+const I_BILL: &str = r#"<circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/>"#;
+const I_NOBILL: &str = r#"<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>"#;
+const I_COPY: &str = r#"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#;
+
 #[component]
 pub fn TrackPhone(tabs: Tabs, desc: Signal<String>) -> impl IntoView {
     let q = use_query_map();
@@ -100,10 +106,10 @@ pub fn TrackPhone(tabs: Tabs, desc: Signal<String>) -> impl IntoView {
             let ids = move || ui.selected.get_untracked();
             view! {
                 <MSheet on_close=close title=format!("{n} selected · {}", hm(sec)) header="plain" cancel_label="Cancel">
-                    <MRow label="Move to task" close=close on_click=Callback::new(move |_| ui.picker.set(Some(Picker::Move))) />
-                    <MRow label="Mark billable" close=close on_click=Callback::new(move |_| ui.bulk(json!({ "ids": ids(), "op": "billable", "billable": true }))) />
-                    <MRow label="Mark non-billable" close=close on_click=Callback::new(move |_| ui.bulk(json!({ "ids": ids(), "op": "billable", "billable": false }))) />
-                    <MRow label="Duplicate" close=close on_click=Callback::new(move |_| ui.bulk(json!({ "ids": ids(), "op": "duplicate", "date": day.clone() }))) />
+                    <MRow label="Move to task" icon=ui::lucide(I_MOVE, "") close=close on_click=Callback::new(move |_| ui.picker.set(Some(Picker::Move))) />
+                    <MRow label="Mark billable" icon=ui::lucide(I_BILL, "") close=close on_click=Callback::new(move |_| ui.bulk(json!({ "ids": ids(), "op": "billable", "billable": true }))) />
+                    <MRow label="Mark non-billable" icon=ui::lucide(I_NOBILL, "") close=close on_click=Callback::new(move |_| ui.bulk(json!({ "ids": ids(), "op": "billable", "billable": false }))) />
+                    <MRow label="Duplicate" icon=ui::lucide(I_COPY, "") close=close on_click=Callback::new(move |_| ui.bulk(json!({ "ids": ids(), "op": "duplicate", "date": day.clone() }))) />
                     <MRow label=if n == 1 { "Delete entry".to_string() } else { format!("Delete {n} entries") } icon=ui::fill(crate::fill::TRASH, "") destructive=true close=close
                         on_click=Callback::new(move |_| ui.confirm_delete.set(true)) />
                 </MSheet>
@@ -194,7 +200,7 @@ fn track_body(d: Track, ui: Ui, actions: RwSignal<bool>) -> impl IntoView {
                     <ol aria-label="Entries" class=format!("{M_CARD} px-4 py-1 flex flex-col")>
                         {items.into_iter().map(|(_, e, g)| match (e, g) {
                             (_, Some(g)) => view! {
-                                <li class="my-2 rounded-xl border border-dashed border-line-strong p-2 pl-3 flex items-center gap-2">
+                                <li class="my-2 rounded-xl bg-warning/10 p-2 pl-3 flex items-center gap-2">
                                     <p class="flex-1 text-[13px] leading-[1.5] text-warning">{format!("Untracked {} – {} · {} min", clock(&g.from), clock(&g.to), (g.sec as f64 / 60.0).round())}</p>
                                     {(!locked).then(|| { let (f, t) = (g.from.clone(), g.to.clone()); view! {
                                         <button type="button" on:click=move |_| ui.picker.set(Some(Picker::Fill(f.clone(), t.clone())))
@@ -214,6 +220,8 @@ fn track_body(d: Track, ui: Ui, actions: RwSignal<bool>) -> impl IntoView {
             }}
             {(!locked && !empty).then(|| view! { <p class="text-[13px] leading-[1.5] text-faint">"Tap an entry to edit or delete it. Press and hold to select."</p> })}
 
+            // While selecting, leave room so the floating bar never covers the last selected row.
+            {move || ui.selecting.get().then(|| view! { <div class="h-16 shrink-0" aria-hidden="true"></div> })}
             {move || (ui.selecting.get() && !ui.selected.with(|s| s.is_empty())).then(|| view! {
                 <div role="toolbar" aria-label="Selected entries" class=format!("{M_STICKY} w-full rounded-full bg-surface-2 border border-line-strong shadow-elev-2 pl-5 pr-1.5 py-1.5 flex items-center gap-2")>
                     <span class="flex-1 text-[15px] font-semibold">{move || format!("{} selected · {}", ui.selected.with(|s| s.len()), hm(sel_sec()))}</span>
@@ -305,8 +313,8 @@ fn entry_row(e: Entry, href: Option<String>, selectable: bool, ui: Ui) -> impl I
     let aria = format!("Edit {} · {} · {}", e.task.as_ref().and_then(|t| t.title.clone()).unwrap_or_else(|| "entry".into()), clock(&start), hm(sec));
     let inner = move |selecting: bool, checked: bool| view! {
         {selecting.then(|| view! {
-            <span aria-hidden="true" class=if checked { "size-5 shrink-0 self-center rounded-full border-2 grid place-items-center bg-brand border-brand" } else { "size-5 shrink-0 self-center rounded-full border-2 grid place-items-center border-line-strong" }>
-                {checked.then(|| view! { <span class="size-2 rounded-full bg-white"></span> })}
+            <span aria-hidden="true" class=if checked { "size-[22px] shrink-0 self-center rounded-full grid place-items-center bg-brand" } else { "size-[22px] shrink-0 self-center rounded-full bg-hover" }>
+                {checked.then(|| view! { <span class="text-[13px] leading-none text-white font-bold">"✓"</span> })}
             </span>
         })}
         <span class=if running { "w-11 shrink-0 text-[13px] leading-[1.3] font-semibold tabular-nums pt-[3px] text-brand-text" } else { "w-11 shrink-0 text-[13px] leading-[1.3] font-semibold tabular-nums pt-[3px] text-muted" }>{clock(&start)}</span>

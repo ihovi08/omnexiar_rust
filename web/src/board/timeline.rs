@@ -259,7 +259,7 @@ pub(super) fn Timeline(
             }).collect_view();
 
             let hint = if unscheduled > 0 {
-                format!("{unscheduled} task{} no due date — drag the dashed bar to schedule {}.", if unscheduled == 1 { " has" } else { "s have" }, if unscheduled == 1 { "it" } else { "them" })
+                format!("{unscheduled} task{} no due date — drag the grey bar to schedule {}.", if unscheduled == 1 { " has" } else { "s have" }, if unscheduled == 1 { "it" } else { "them" })
             } else {
                 "Drag a bar to reschedule it, or drag either end to change the start or due date. Arrow keys work too.".to_string()
             };
@@ -396,7 +396,7 @@ fn Bar(
         format!("top:{top}px;left:{l}px;width:{w}px")
     };
     let class = move || {
-        let fill = if span.scheduled { status.bar() } else { "border border-dashed border-line-strong bg-transparent" };
+        let fill = if span.scheduled { status.bar() } else { "bg-white/10 hover:bg-white/15" };
         let ring = if drag.get().is_some() { " ring-2 ring-focus/50 z-10" } else { "" };
         format!("absolute h-[26px] rounded cursor-grab active:cursor-grabbing touch-none select-none group/bar overflow-hidden {fill}{ring}")
     };

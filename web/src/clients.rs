@@ -1029,7 +1029,7 @@ fn TradingCard(client_id: String, client_name: String, options: Vec<Value>, valu
             <div role="radiogroup" aria-label=format!("{client_name_view} trades with") class="flex flex-col gap-4">
                 {options.into_iter().map(|o| {
                     let id = o["id"].as_str().map(String::from);
-                    let (id1, id2, id3) = (id.clone(), id.clone(), id.clone());
+                    let (id1, id2, id3, id_dot) = (id.clone(), id.clone(), id.clone(), id.clone());
                     let name = s(&o, "name");
                     let choose = choose.clone();
                     let mark = crate::contracts::editor::brand_mark(&json!({ "id": o["id"], "name": if id.is_none() { "Omnexiar".to_string() } else { name.clone() }, "kind": o["kind"] }), 32, "rounded-lg");
@@ -1038,8 +1038,8 @@ fn TradingCard(client_id: String, client_name: String, options: Vec<Value>, valu
                             if current.get() == id1 { "bg-brand-subtle border-focus" } else { "bg-surface-2 border-transparent hover:bg-hover" }, if !can_edit || pending.get() { "cursor-default" } else { "cursor-pointer" })>
                             <input type="radio" name="client-trading" class="peer sr-only" prop:checked=move || current.get() == id2 disabled=move || !can_edit || pending.get()
                                 on:change={let name = name.clone(); move |_| choose(id3.clone(), name.clone())} />
-                            <span class=move || format!("size-4 shrink-0 rounded-full border-2 grid place-items-center peer-focus-visible:ring-2 peer-focus-visible:ring-focus {}", if current.get() == id { "border-brand-600 bg-brand-600" } else { "border-line-strong" }) aria-hidden="true">
-                                <span class="size-1.5 rounded-full bg-white"></span>
+                            <span class=move || format!("size-4 shrink-0 rounded-full border-2 grid place-items-center peer-focus-visible:ring-2 peer-focus-visible:ring-focus {}", if current.get() == id { "border-brand-600 bg-brand-600" } else { "border-transparent bg-hover" }) aria-hidden="true">
+                                {move || (current.get() == id_dot).then(|| view! { <span class="size-1.5 rounded-full bg-white"></span> })}
                             </span>
                             {mark}
                             <span class="flex-1 min-w-0 flex flex-col">
