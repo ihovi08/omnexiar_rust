@@ -283,16 +283,15 @@ pub fn Confirm(
                 on_confirm=Callback::new(move |_| on_confirm.run(())) on_cancel=on_cancel />
         }.into_any();
     }
-    let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { on_cancel.run(()) });
-    on_cleanup(move || esc.remove());
+    let did = dialog_focus(Some(on_cancel));
     view! {
-        <div class="fixed inset-0 z-[90] bg-black/60 backdrop-blur-[1px] grid place-items-center p-4 animate-[fade-in_.25s_ease-out]"
+        <div class="fixed inset-0 z-[90] bg-black/60 grid place-items-center p-4"
             on:mousedown=move |ev| if ev.target() == ev.current_target() { on_cancel.run(()) }>
-            <div role="dialog" aria-modal="true" aria-label=title.clone() tabindex="-1" class="w-full outline-none max-h-[90vh] overflow-y-auto card p-5 shadow-2xl max-w-sm">
+            <div role="dialog" id=did aria-modal="true" aria-label=title.clone() tabindex="-1" class="w-full outline-none max-h-[90vh] overflow-y-auto card p-5 shadow-2xl max-w-sm">
                 <div class="flex items-start justify-between gap-4 mb-4">
                     <div><h2 class="font-semibold text-xl leading-[1.3]">{title.clone()}</h2></div>
-                    <button type="button" on:click=move |_| on_cancel.run(()) aria-label="Close" class="size-11 shrink-0 grid place-items-center rounded-full hover:bg-surface-2 -mr-1 -my-[9px]">
-                        <span class="size-3.5 rounded-full bg-muted text-surface grid place-items-center"><Svg html=lucide_w(lucide::X, "size-2.5", 3.0) /></span>
+                    <button type="button" on:click=move |_| on_cancel.run(()) aria-label="Close" class="size-11 shrink-0 grid place-items-center rounded-full text-fg hover:bg-surface-2 -mr-2 -my-[9px]">
+                        <Svg html=lucide_w(lucide::X, "size-5", 2.25) />
                     </button>
                 </div>
                 <form on:submit=move |e: leptos::ev::SubmitEvent| { e.prevent_default(); on_confirm.run(()); } class="space-y-4">
@@ -330,16 +329,15 @@ pub fn Prompt(
     }
     let v = RwSignal::new(value);
     let invalid = move || required && v.with(|s| s.trim().is_empty());
-    let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { on_cancel.run(()) });
-    on_cleanup(move || esc.remove());
+    let did = dialog_focus(Some(on_cancel));
     view! {
-        <div class="fixed inset-0 z-[90] bg-black/60 backdrop-blur-[1px] grid place-items-center p-4 animate-[fade-in_.25s_ease-out]"
+        <div class="fixed inset-0 z-[90] bg-black/60 grid place-items-center p-4"
             on:mousedown=move |ev| if ev.target() == ev.current_target() { on_cancel.run(()) }>
-            <div role="dialog" aria-modal="true" aria-label=title.clone() tabindex="-1" class="w-full outline-none max-h-[90vh] overflow-y-auto card p-5 shadow-2xl max-w-sm">
+            <div role="dialog" id=did aria-modal="true" aria-label=title.clone() tabindex="-1" class="w-full outline-none max-h-[90vh] overflow-y-auto card p-5 shadow-2xl max-w-sm">
                 <div class="flex items-start justify-between gap-4 mb-4">
                     <div><h2 class="font-semibold text-xl leading-[1.3]">{title.clone()}</h2></div>
-                    <button type="button" on:click=move |_| on_cancel.run(()) aria-label="Close" class="size-11 shrink-0 grid place-items-center rounded-full hover:bg-surface-2 -mr-1 -my-[9px]">
-                        <span class="size-3.5 rounded-full bg-muted text-surface grid place-items-center"><Svg html=lucide_w(lucide::X, "size-2.5", 3.0) /></span>
+                    <button type="button" on:click=move |_| on_cancel.run(()) aria-label="Close" class="size-11 shrink-0 grid place-items-center rounded-full text-fg hover:bg-surface-2 -mr-2 -my-[9px]">
+                        <Svg html=lucide_w(lucide::X, "size-5", 2.25) />
                     </button>
                 </div>
                 <form on:submit=move |e: leptos::ev::SubmitEvent| { e.prevent_default(); if !invalid() { on_confirm.run(v.get_untracked().trim().to_string()); } } class="space-y-4">
@@ -354,6 +352,85 @@ pub fn Prompt(
             </div>
         </div>
     }.into_any()
+}
+
+// ─── Dialog focus ──────────────────────────────────────────────────────────────────────────────────────────────────
+// Every dialog (Modal, Confirm, Prompt, the task modals, phone sheets) behaves the same from the keyboard: focus moves
+// in when it opens ([autofocus] / [data-autofocus] inside it, else the dialog itself), Tab and Shift+Tab stay inside,
+// Escape closes it, and focus goes back to what opened it. Dialogs stack: only the top one answers the keyboard, so
+// Escape in a confirm over a modal closes the confirm alone.
+
+thread_local! {
+    static DIALOG_STACK: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    static DIALOG_SEQ: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+const FOCUSABLE: &str = "a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex='-1'])";
+
+/// Call in the dialog component and put the returned id on its role="dialog" element. `on_escape`: None when the
+/// dialog handles Escape itself.
+pub fn dialog_focus(on_escape: Option<Callback<()>>) -> String {
+    use wasm_bindgen::JsCast;
+    let n = DIALOG_SEQ.with(|s| { let v = s.get() + 1; s.set(v); v });
+    let id = format!("dlg-{n}");
+    DIALOG_STACK.with(|s| s.borrow_mut().push(n));
+    let opener = document().active_element();
+    let id2 = id.clone();
+    request_animation_frame(move || {
+        let Some(root) = document().get_element_by_id(&id2) else { return };
+        let target = root.query_selector("[data-autofocus],[autofocus]").ok().flatten().unwrap_or(root);
+        if let Some(h) = target.dyn_ref::<web_sys::HtmlElement>() { let _ = h.focus(); }
+    });
+    let id3 = id.clone();
+    let keys = window_event_listener(leptos::ev::keydown, move |e| {
+        if DIALOG_STACK.with(|s| s.borrow().last().copied()) != Some(n) { return; }
+        if e.key() == "Escape" {
+            if let Some(f) = on_escape { e.prevent_default(); f.run(()); }
+            return;
+        }
+        if e.key() != "Tab" { return; }
+        let Some(root) = document().get_element_by_id(&id3) else { return };
+        let Ok(list) = root.query_selector_all(FOCUSABLE) else { return };
+        let items: Vec<web_sys::HtmlElement> = (0..list.length()).filter_map(|i| list.item(i))
+            .filter_map(|x| x.dyn_into::<web_sys::HtmlElement>().ok())
+            .filter(|h| h.offset_width() > 0 || h.offset_height() > 0).collect();
+        let active = document().active_element();
+        let root_h = root.dyn_ref::<web_sys::HtmlElement>();
+        if items.is_empty() { e.prevent_default(); if let Some(r) = root_h { let _ = r.focus(); } return; }
+        let (first, last) = (&items[0], &items[items.len() - 1]);
+        let is = |h: &web_sys::HtmlElement| active.as_ref().is_some_and(|a| a == h.unchecked_ref::<web_sys::Element>());
+        let inside = active.as_ref().is_some_and(|a| root.contains(Some(a)));
+        let on_root = active.as_ref().is_some_and(|a| *a == root);
+        if e.shift_key() {
+            if !inside || on_root || is(first) { e.prevent_default(); let _ = last.focus(); }
+        } else if !inside || is(last) { e.prevent_default(); let _ = first.focus(); }
+    });
+    on_cleanup(move || {
+        keys.remove();
+        DIALOG_STACK.with(|s| s.borrow_mut().retain(|x| *x != n));
+        if let Some(h) = opener.and_then(|o| o.dyn_into::<web_sys::HtmlElement>().ok()) { if h.is_connected() { let _ = h.focus(); } }
+    });
+    id
+}
+
+/// `use:focus_now` on a field outside a dialog that should take focus each time it appears: the HTML autofocus
+/// attribute only works once per page load.
+pub fn focus_now(el: web_sys::Element) {
+    request_animation_frame(move || if let Some(h) = wasm_bindgen::JsCast::dyn_ref::<web_sys::HtmlElement>(&el) { let _ = h.focus(); });
+}
+/// `use:focus_select`: the same, and selects the text (renames).
+pub fn focus_select(el: web_sys::Element) {
+    request_animation_frame(move || if let Some(i) = wasm_bindgen::JsCast::dyn_ref::<web_sys::HtmlInputElement>(&el) { let _ = i.focus(); i.select(); });
+}
+
+/// A page part that failed to load: the message and Try again (runs the load again).
+pub fn load_error(message: impl Into<String>, retry: Callback<()>) -> impl IntoView {
+    let m = message.into();
+    view! {
+        <div role="alert" class="card p-6 flex flex-col items-start gap-3">
+            <p class="text-sm leading-[1.5] text-delayed">{m}</p>
+            <button type="button" class="btn-secondary btn-sm" on:click=move |_| retry.run(())>"Try again"</button>
+        </div>
+    }
 }
 
 // ─── Loading ───────────────────────────────────────────────────────────────────────────────────────────────────────

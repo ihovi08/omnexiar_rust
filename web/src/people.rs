@@ -108,7 +108,7 @@ pub fn People() -> impl IntoView {
     document().set_title("People");
     view! {
         {move || match (data.get(), error.get()) {
-            (_, Some(e)) => view! { <div class="page"><p class="text-sm text-delayed" role="alert">{e}</p></div> }.into_any(),
+            (_, Some(e)) => view! { <div class="page">{crate::ui::load_error(e, Callback::new(move |_| { error.set(None); reload.run(()) }))}</div> }.into_any(),
             (None, None) => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
             (Some(d), None) => page(d, open, reload, invite),
         }}
@@ -329,12 +329,7 @@ fn drawer(u: Value, me_id: String, admin: bool, can_pay: bool, managers: Vec<(St
     let changed = move || role.get() != r0 || manager.get() != m0 || title.get().trim() != t0;
 
     // Escape closes (unless a confirm is open); focus goes to the first control and back where it was afterwards.
-    let prev = document().active_element();
-    let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" && ask.get_untracked().is_none() { close.run(()) });
-    on_cleanup(move || {
-        esc.remove();
-        if let Some(el) = prev.and_then(|p| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(p).ok()) { let _ = el.focus(); }
-    });
+    let did = crate::ui::dialog_focus(Some(close));
     let first_ref = NodeRef::<leptos::html::Button>::new();
     // The dialog may already be gone by the next frame (closed, or redrawn after a reload).
     request_animation_frame(move || { if let Some(el) = first_ref.try_get_untracked().flatten() { let _ = el.focus(); } });
@@ -414,10 +409,10 @@ fn drawer(u: Value, me_id: String, admin: bool, can_pay: bool, managers: Vec<(St
     let manager_name_text = os(&u, "managerName").unwrap_or_default();
     let (n_dlg1, n_dlg2) = (name.clone(), name.clone());
     view! {
-        <div class="fixed inset-0 z-[90] bg-black/60 backdrop-blur-[1px] grid place-items-center p-4 animate-[fade-in_.25s_ease-out]"
+        <div class="fixed inset-0 z-[90] bg-black/60 grid place-items-center p-4"
             on:mousedown=move |ev| if ev.target() == ev.current_target() { close.run(()) }>
-            <div role="dialog" aria-modal="true" aria-labelledby="member-title"
-                class="w-full max-w-[480px] max-h-[90vh] card shadow-2xl flex flex-col overflow-hidden animate-[modal-in_.45s_var(--ease-spring)]">
+            <div role="dialog" id=did tabindex="-1" aria-modal="true" aria-labelledby="member-title"
+                class="w-full max-w-[480px] max-h-[90vh] card shadow-2xl flex flex-col overflow-hidden outline-none">
                 <div class="flex items-start gap-3 p-6 pb-4">
                     <Avatar name=name.clone() size=40 photo=os(&u, "photo") />
                     <div class="flex-1 min-w-0">

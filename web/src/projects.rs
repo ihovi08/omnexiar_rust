@@ -183,7 +183,15 @@ pub fn Modal(
     close: Callback<()>,
     children: Children,
 ) -> impl IntoView {
-    let on_key = move |ev: leptos::ev::KeyboardEvent| if ev.key() == "Escape" { close.run(()) };
+    // Phones: the same dialog as a bottom sheet, full width with one scroll (mobile_shell::Sheet handles focus).
+    if crate::mobile_shell::is_phone() {
+        return view! {
+            <crate::mobile_shell::Sheet on_close=close title=title.get_untracked() caption=description>
+                <div class="sheet-form px-5 pt-1 pb-4">{children()}</div>
+            </crate::mobile_shell::Sheet>
+        }.into_any();
+    }
+    let did = crate::ui::dialog_focus(Some(close));
     let width = match size {
         "sm" => "max-w-sm",
         "lg" => "max-w-2xl",
@@ -195,26 +203,24 @@ pub fn Modal(
         _ => "max-w-md",
     };
     view! {
-        <div class="fixed inset-0 z-[90] bg-black/60 backdrop-blur-[1px] grid place-items-center p-4 animate-[fade-in_.25s_ease-out]"
-            on:mousedown=move |ev| if ev.target() == ev.current_target() { close.run(()) } on:keydown=on_key>
-            <div role="dialog" aria-modal="true" aria-label=move || title.get() tabindex="-1" class=format!("w-full outline-none max-h-[90vh] overflow-y-auto card p-5 shadow-2xl {width}")>
+        <div class="fixed inset-0 z-[90] bg-black/60 grid place-items-center p-4"
+            on:mousedown=move |ev| if ev.target() == ev.current_target() { close.run(()) }>
+            <div role="dialog" id=did aria-modal="true" aria-label=move || title.get() tabindex="-1" class=format!("w-full outline-none max-h-[90vh] overflow-y-auto card p-5 shadow-2xl {width}")>
                 <div class="flex items-start justify-between gap-4 mb-4">
                     <div>
                         <h2 class="font-semibold text-xl leading-[1.3]">{move || title.get()}</h2>
                         {(!description.is_empty()).then(|| view! { <p class="text-sm text-muted mt-1">{description}</p> })}
                     </div>
-                    <button type="button" on:click=move |_| close.run(()) aria-label="Close" class="size-11 shrink-0 grid place-items-center rounded-full hover:bg-surface-2 -mr-1 -my-[9px]">
-                        <span class="size-3.5 rounded-full bg-muted text-surface grid place-items-center">
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="size-2.5" aria-hidden="true">
-                                <path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>
-                            </svg>
-                        </span>
+                    <button type="button" on:click=move |_| close.run(()) aria-label="Close" class="size-11 shrink-0 grid place-items-center rounded-full text-fg hover:bg-surface-2 -mr-2 -my-[9px]">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" class="size-5" aria-hidden="true">
+                            <path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>
+                        </svg>
                     </button>
                 </div>
                 {children()}
             </div>
         </div>
-    }
+    }.into_any()
 }
 
 /// Colour swatches, as in NewBoardForm.tsx.

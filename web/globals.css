@@ -226,6 +226,9 @@ p { text-align: left; }
 .sheet-row:not(.sheet-row + .sheet-row) { border-top-left-radius: 12px; border-top-right-radius: 12px; margin-top: 4px; }
 .sheet-row:not(:has(+ .sheet-row)) { border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; margin-bottom: 8px; }
 .sheet-row:has(+ .sheet-row)::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--color-line-strong); }
+/* Shared dialogs shown as phone sheets: 48px fields (16px text, so iOS does not zoom) and full-width actions. */
+.sheet-form :where(.input, .textarea, select.input) { min-height: 48px; font-size: 16px; }
+.sheet-form :where(.btn-primary, .btn-secondary, .btn-danger, .btn-ghost):not(.btn-sm) { min-height: 48px; }
 
 /* === mobile === Phone and tablet layouts.
    A scroll box is the containing block of what it holds: screen-reader-only labels (.sr-only, position:absolute) in a

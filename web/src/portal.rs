@@ -99,7 +99,7 @@ fn load(url: String) -> (RwSignal<Option<Value>>, RwSignal<Option<String>>, Call
 
 fn wait<F: Fn(Value) -> AnyView + Send + Sync + 'static>(data: RwSignal<Option<Value>>, error: RwSignal<Option<String>>, f: F) -> impl IntoView {
     move || match (data.get(), error.get()) {
-        (_, Some(e)) => view! { <div class="page"><p class="text-sm text-muted" role="alert">{e}</p></div> }.into_any(),
+        (_, Some(e)) => view! { <div class="page">{crate::ui::load_error(e, Callback::new(|_| { let _ = window().location().reload(); }))}</div> }.into_any(),
         (None, None) => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
         (Some(d), None) => f(d),
     }
@@ -593,8 +593,7 @@ fn ClientTaskDrawer(task_id: String, close: Callback<()>, changed: Callback<()>)
     load();
     let live_load = crate::live::debounced(move || crate::live::when_not_typing("aside[role=dialog]", load));
     crate::live::on(move |name, _| if name == "board:changed" || name == "connect" { live_load() });
-    let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { close.run(()) });
-    on_cleanup(move || esc.remove());
+    let did = crate::ui::dialog_focus(Some(close));
     let send = move || {
         let text = body.get_untracked().trim().to_string();
         if text.is_empty() || pending.get_untracked() { return; }
@@ -610,7 +609,7 @@ fn ClientTaskDrawer(task_id: String, close: Callback<()>, changed: Callback<()>)
     view! {
         // The same centred dialog as the staff task (task.rs), without motion.
         <div class="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 max-md:p-0" on:click=move |_| close.run(())>
-            <aside tabindex="-1" role="dialog" aria-modal="true" aria-label=move || task.get().flatten().map(|t| s(&t, "title")).unwrap_or_else(|| "Task".into())
+            <aside tabindex="-1" id=did role="dialog" aria-modal="true" aria-label=move || task.get().flatten().map(|t| s(&t, "title")).unwrap_or_else(|| "Task".into())
                 class="w-full max-w-[980px] h-[min(760px,calc(100dvh-32px))] max-md:h-full rounded-[28px] max-md:rounded-none overflow-hidden bg-surface shadow-2xl flex flex-col outline-none" on:click=|e| e.stop_propagation()>
                 <div class="h-14 shrink-0 px-6 flex items-center gap-3 border-b border-line">
                     <p class="flex-1 min-w-0 truncate text-xs leading-[1.5] text-muted">{move || task.get().flatten().map(|t| format!("{} · created by {}", s(&t, "status"), s(&t, "createdBy"))).unwrap_or_default()}</p>

@@ -80,16 +80,14 @@ pub fn Sheet(
     children: Children,
 ) -> impl IntoView {
     let panel = NodeRef::<leptos::html::Div>::new();
-    Effect::new(move || if let Some(el) = panel.get() { let _ = el.focus(); });
-    let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { e.stop_propagation(); on_close.run(()) });
-    on_cleanup(move || esc.remove());
+    let did = crate::ui::dialog_focus(Some(on_close));
     let drag = RwSignal::new(0.0f64);
     let start = StoredValue::new(None::<f64>);
     let name = title.clone().or(label);
     view! {
         <div class="md:hidden fixed inset-0 z-[96] flex flex-col justify-end bg-black/60 animate-[fade-in_.25s_ease-out]"
             on:mousedown=move |ev| if ev.target() == ev.current_target() { on_close.run(()) }>
-            <div node_ref=panel role="dialog" aria-modal="true" aria-label=name tabindex="-1"
+            <div node_ref=panel id=did role="dialog" aria-modal="true" aria-label=name tabindex="-1"
                 style=move || { let d = drag.get(); if d > 0.0 { format!("transform:translateY({d}px)") } else { String::new() } }
                 class="w-full max-h-[85dvh] flex flex-col rounded-t-[20px] bg-surface outline-none pb-[max(12px,env(safe-area-inset-bottom))] animate-[sheet-up_.32s_var(--ease-spring)]">
                 <div class="h-5 shrink-0 grid place-items-center touch-none cursor-grab" aria-hidden="true"

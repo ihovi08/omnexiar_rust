@@ -39,7 +39,7 @@ pub fn SubkPage() -> impl IntoView {
     document().set_title("Contractors");
     view! {
         {move || match (data.get(), error.get()) {
-            (_, Some(e)) => view! { <div class="page"><p class="text-sm text-muted" role="alert">{e}</p></div> }.into_any(),
+            (_, Some(e)) => view! { <div class="page">{crate::ui::load_error(e, Callback::new(move |_| { error.set(None); reload.run(()) }))}</div> }.into_any(),
             (None, None) => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
             (Some(d), None) => page(d, reload),
         }}
@@ -373,10 +373,10 @@ fn EditDialog(id: String, initial: Value, boards: Vec<Value>, close: Callback<()
         <Modal title="Edit contractor".to_string() size="600" close=close>
             <form on:submit=submit class="flex flex-col gap-5" novalidate>
                 <div class="flex flex-col gap-5 min-w-0">
-                    <div class="grid grid-cols-2 gap-1 p-1 rounded-full bg-black/25 border border-line-strong" role="radiogroup" aria-label="Individual or company">
+                    <div class="seg w-full grid grid-cols-2" role="radiogroup" aria-label="Individual or company">
                         {[("INDIVIDUAL", "Individual"), ("COMPANY", "Company")].into_iter().map(|(k, l)| view! {
                             <button type="button" role="radio" aria-checked=move || (kind.get() == k).to_string() on:click=move |_| kind.set(k.into())
-                                class=move || format!("h-9 rounded-full text-sm font-semibold transition-colors {}", if kind.get() == k { "bg-brand text-white" } else { "text-muted hover:text-fg" })>{l}</button>
+                                class=move || if kind.get() == k { "seg-item seg-on" } else { "seg-item" }>{l}</button>
                         }).collect_view()}
                     </div>
                     <div class="grid gap-x-4 gap-y-4 sm:grid-cols-2">
@@ -389,7 +389,7 @@ fn EditDialog(id: String, initial: Value, boards: Vec<Value>, close: Callback<()
                     {(!boards.is_empty()).then(|| view! {
                         <fieldset class="flex flex-col gap-2 min-w-0">
                             <legend class="label mb-2">"Projects they work on "<span class="text-faint font-normal">"(optional)"</span></legend>
-                            <div class="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
+                            <div class="flex flex-wrap gap-2">
                                 {boards.iter().map(|bd| {
                                     let bid = s(bd, "id");
                                     let (b1, b2) = (bid.clone(), bid.clone());

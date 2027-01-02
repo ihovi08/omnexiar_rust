@@ -587,12 +587,11 @@ where
                 }
             })}
             {move || confirm_delete.get().then(|| {
-                let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { e.stop_propagation(); confirm_delete.set(false) });
-                on_cleanup(move || esc.remove());
+                let did = crate::ui::dialog_focus(Some(Callback::new(move |_| confirm_delete.set(false))));
                 view! {
                     <div class="fixed inset-0 z-[90] bg-black/60 grid place-items-center p-4 cursor-default" on:mousedown=move |ev| if ev.target() == ev.current_target() { confirm_delete.set(false) }
                         on:click=move |ev| ev.stop_propagation()>
-                        <div role="alertdialog" aria-modal="true" aria-labelledby="card-del-title" aria-describedby="card-del-body" class="w-full max-w-md rounded-2xl bg-surface-2 p-6 shadow-2xl">
+                        <div role="alertdialog" id=did tabindex="-1" aria-modal="true" aria-labelledby="card-del-title" aria-describedby="card-del-body" class="w-full max-w-md rounded-2xl bg-surface-2 p-6 shadow-2xl">
                             <h2 id="card-del-title" class="font-semibold text-xl leading-[1.3]">{format!("Delete “{}”?", title.get_value())}</h2>
                             <p id="card-del-body" class="mt-3 text-sm leading-[1.5] text-muted">
                                 {format!("{} of logged time will be removed from Finance and from timesheets. Archive it instead to hide it from the board and keep its hours.", ui::fmt_duration(logged, false))}

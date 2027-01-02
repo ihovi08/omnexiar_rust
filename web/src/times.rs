@@ -1101,11 +1101,12 @@ fn EntryDrawer(entries: Vec<Entry>, tasks: Vec<TaskOpt>, period_label: String, u
     // Focus moves into the drawer so Escape and Tab work straight away.
     let close_ref = NodeRef::<leptos::html::Button>::new();
     Effect::new(move |_| if let Some(b) = close_ref.get() { let _ = b.focus(); });
+    let did = crate::ui::dialog_focus(None);
     let note_ph = if notes.len() > 1 { "Keep each entry’s note" } else { "What did you work on?" };
     view! {
         <div class="fixed inset-0 z-[90] bg-black/60 animate-[fade-in_.25s_ease-out]" on:mousedown=move |ev| if ev.target() == ev.current_target() { close() }
             on:keydown=move |e| if e.key() == "Escape" && !picking.get_untracked() && !confirm.get_untracked() { e.stop_propagation(); close() }>
-            <div role="dialog" aria-modal="true" aria-labelledby="entry-drawer-title"
+            <div role="dialog" id=did aria-modal="true" aria-labelledby="entry-drawer-title"
                 class="absolute right-0 inset-y-0 w-full max-w-[460px] bg-surface border-l border-line flex flex-col animate-[slide-in-right_.45s_var(--ease-spring)]">
                 <div class="flex items-start gap-3 p-6 pb-4">
                     <div class="flex-1 min-w-0">

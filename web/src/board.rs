@@ -1,5 +1,6 @@
 //! A project's page: its boards as pills, and the open board's Kanban columns (src/components/boards/BoardView.tsx,
 //! BoardBar.tsx). Opening a project opens its first board; tasks live on boards, never on the project itself.
+use crate::ui::{focus_now, focus_select};
 use crate::projects::{ColorPicker, Modal, BOARD_COLORS};
 use crate::task::{self, TaskActions, TaskDrawer};
 use crate::fill;
@@ -683,7 +684,7 @@ fn Kanban(
                     {move || if adding_col.get() {
                         view! {
                             <form class="w-[85vw] sm:w-[272px] shrink-0 rounded-xl bg-surface p-2" on:submit=add_column.clone()>
-                                <input class="input" autofocus placeholder="Column name" aria-label="New column name"
+                                <input class="input" use:focus_now placeholder="Column name" aria-label="New column name"
                                     aria-invalid=move || col_error.get().is_some().then_some("true")
                                     prop:value=new_column on:input=move |e| { new_column.set(event_target_value(&e)); col_error.set(None); }
                                     on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Escape" { adding_col.set(false); new_column.set(String::new()); col_error.set(None); }
@@ -861,7 +862,7 @@ where
                     move || if renaming.get() {
                         let original = name1.clone();
                         view! {
-                            <input autofocus aria-label="Column name" value=name1.clone()
+                            <input use:focus_select aria-label="Column name" value=name1.clone()
                                 on:keydown=move |e: leptos::ev::KeyboardEvent| {
                                     let el: web_sys::HtmlInputElement = event_target(&e);
                                     if e.key() == "Enter" { let _ = el.blur(); }
@@ -930,7 +931,7 @@ where
                     {move || if adding.get() {
                         view! {
                             <form on:submit=move |e: leptos::ev::SubmitEvent| { e.prevent_default(); add(); }>
-                                <textarea autofocus aria-label="New task" class="input text-sm" rows="2" placeholder="Task title… e.g. Fix login @tom !high ^fri #backend"
+                                <textarea use:focus_now aria-label="New task" class="input text-sm" rows="2" placeholder="Task title… e.g. Fix login @tom !high ^fri #backend"
                                     prop:value=title on:input=move |e| title.set(event_target_value(&e))
                                     on:keydown=move |e: leptos::ev::KeyboardEvent| {
                                         if e.key() == "Enter" && !e.shift_key() { e.prevent_default(); add(); }
@@ -1235,7 +1236,7 @@ fn NewBoard(project_id: String, close: Callback<()>) -> impl IntoView {
             <form class="space-y-4" on:submit=submit>
                 <div>
                     <label class="label" for="board-name">"Name"</label>
-                    <input id="board-name" class="input" autofocus required placeholder="e.g. Design"
+                    <input id="board-name" class="input" autofocus use:focus_now required placeholder="e.g. Design"
                         prop:value=name on:input=move |e| name.set(event_target_value(&e)) />
                 </div>
                 <ColorPicker color=color label="Board colour" />

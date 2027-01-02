@@ -66,7 +66,7 @@ pub fn ClientsPage() -> impl IntoView {
     document().set_title("Clients");
     view! {
         {move || match (data.get(), error.get()) {
-            (_, Some(e)) => view! { <div class="page"><p class="text-sm text-delayed" role="alert">{e}</p></div> }.into_any(),
+            (_, Some(e)) => view! { <div class="page">{crate::ui::load_error(e, Callback::new(move |_| { error.set(None); reload.run(()) }))}</div> }.into_any(),
             (None, None) => view! { <crate::ui::SkelPage kind="list" /> }.into_any(),
             (Some(d), None) => page(d, reload),
         }}

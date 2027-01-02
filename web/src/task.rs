@@ -292,6 +292,10 @@ pub fn TaskDrawer(
         if e.key() != "Escape" {
             return;
         }
+        // A confirm on top (Delete task?) takes this Escape itself.
+        if document().query_selector("[role=alertdialog], [role=dialog][id^=dlg-]:not(aside)").ok().flatten().is_some() {
+            return;
+        }
         if more_open.get_untracked() {
             more_open.set(false);
             return;
@@ -301,7 +305,8 @@ pub fn TaskDrawer(
                 if let Some(h) = wasm_bindgen::JsCast::dyn_ref::<web_sys::HtmlElement>(&a) {
                     let _ = h.blur();
                 }
-                return;
+                // Some fields (date pickers) keep focus after blur(): then this Escape closes the modal.
+                if document().active_element().as_ref() != Some(&a) { return; }
             }
         }
         close_now();
@@ -316,6 +321,7 @@ pub fn TaskDrawer(
 
     // Focus moves into the modal when it opens and goes back to what had it when it closes.
     let dialog = NodeRef::<leptos::html::Aside>::new();
+    let did = crate::ui::dialog_focus(None);
     let back_to = document().active_element();
     Effect::new(move |_| if let Some(d) = dialog.get() { let _ = d.focus(); });
     on_cleanup(move || if let Some(el) = back_to.as_ref().and_then(|e| wasm_bindgen::JsCast::dyn_ref::<web_sys::HtmlElement>(e)) { let _ = el.focus(); });
@@ -325,7 +331,7 @@ pub fn TaskDrawer(
 
     view! {
         <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 md:p-8" on:click=move |_| close_now()>
-            <aside tabindex="-1" role="dialog" aria-modal="true" node_ref=dialog aria-label=move || task.with(|t| t.as_ref().map(|t| t.title.clone()).unwrap_or("Task".into()))
+            <aside tabindex="-1" id=did role="dialog" aria-modal="true" node_ref=dialog aria-label=move || task.with(|t| t.as_ref().map(|t| t.title.clone()).unwrap_or("Task".into()))
                 class="w-full max-w-[1120px] h-full md:h-[calc(100dvh-64px)] md:max-h-[980px] bg-surface md:rounded-2xl shadow-2xl flex flex-col overflow-hidden outline-none"
                 on:click=|e| e.stop_propagation()>
                 <div class="shrink-0 pl-6 pr-3 h-14 flex items-center gap-1">
@@ -414,11 +420,10 @@ pub fn TaskDrawer(
             let title = task.with_untracked(|t| t.as_ref().map(|t| t.title.clone()).unwrap_or("task".into()));
             let (t1, t2) = (title.clone(), title.clone());
             let cancel = move || confirm_delete.set(None);
-            let esc = window_event_listener(leptos::ev::keydown, move |e| if e.key() == "Escape" { e.stop_propagation(); confirm_delete.set(None) });
-            on_cleanup(move || esc.remove());
+            let did = crate::ui::dialog_focus(Some(Callback::new(move |_| confirm_delete.set(None))));
             view! {
                 <div class="fixed inset-0 z-[90] bg-black/60 grid place-items-center p-4" on:mousedown=move |ev| if ev.target() == ev.current_target() { cancel() }>
-                    <div role="alertdialog" aria-modal="true" aria-labelledby="del-title" aria-describedby="del-body" class="w-full max-w-md rounded-2xl bg-surface-2 p-6 shadow-2xl">
+                    <div role="alertdialog" id=did tabindex="-1" aria-modal="true" aria-labelledby="del-title" aria-describedby="del-body" class="w-full max-w-md rounded-2xl bg-surface-2 p-6 shadow-2xl">
                         <h2 id="del-title" class="font-semibold text-xl leading-[1.3]">{format!("Delete “{title}”?")}</h2>
                         <p id="del-body" class="mt-3 text-sm leading-[1.5] text-muted">
                             {format!("{} of logged time will be removed from Finance and from timesheets. Archive it instead to hide it from the board and keep its hours.", ui::fmt_duration(secs, false))}
