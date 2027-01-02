@@ -352,7 +352,7 @@ fn DeleteDialog(id: String, name: String, kind: &'static str, close: Callback<()
                 </div>
                 <div>
                     <label class="label" for="del-client-name">{format!("Type {name} to confirm")}</label>
-                    <input id="del-client-name" class="input" autocomplete="off" placeholder=name.clone() prop:value=typed on:input=move |e| typed.set(event_target_value(&e)) />
+                    <input id="del-client-name" class="input" autocomplete="off" prop:value=typed on:input=move |e| typed.set(event_target_value(&e)) />
                 </div>
                 {move || (n("issued").unwrap_or(0) > 0).then(|| view! { <p class="text-xs leading-[1.5] text-warning">"Sent and paid invoices are accounting records. Export them to Xero first (Finance → Invoices → Export) if you need to keep them."</p> })}
                 <div class="flex justify-end gap-3">
@@ -965,7 +965,7 @@ fn ClientBillingCard(client_id: String, client_name: String, billing: Value, rel
             }})}
             <div class="grid gap-3 sm:grid-cols-2">
                 {let cur = currency.clone(); move || match mode.get().as_str() {
-                    "HOURLY" => Some(money_field("rate-h", format!("Hourly rate ({cur})"), hourly, "95.00").into_any()),
+                    "HOURLY" => Some(money_field("rate-h", format!("Hourly rate ({cur})"), hourly, "e.g. 95.00").into_any()),
                     "FIXED" => Some(money_field("rate-f", format!("Fixed price ({cur})"), fixed, if per.get() == "PERIOD" { "3000" } else { "42000" }).into_any()),
                     "RETAINER" => Some(money_field("rate-r", format!("Monthly fee ({cur})"), retainer, "4000").into_any()),
                     _ => None,

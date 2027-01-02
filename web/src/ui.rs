@@ -103,7 +103,7 @@ impl Toasts {
     }
     pub fn info(&self, m: impl Into<String>) { self.push(Kind::Info, m.into(), None, Some(4000)) }
     pub fn success(&self, m: impl Into<String>) { self.push(Kind::Success, m.into(), None, Some(4000)) }
-    pub fn error(&self, m: impl Into<String>) { self.push(Kind::Error, m.into(), None, Some(4000)) }
+    pub fn error(&self, m: impl Into<String>) { self.push(Kind::Error, m.into(), None, Some(10000)) }
     /// A message with an action button (Undo): 6 seconds, or until dismissed when `sticky`.
     pub fn action(&self, m: impl Into<String>, label: &str, sticky: bool, f: impl Fn() + Send + Sync + 'static) {
         self.push(Kind::Info, m.into(), Some((label.into(), Arc::new(f))), if sticky { None } else { Some(6000) })
@@ -155,7 +155,7 @@ fn ToastView(t: Toast) -> impl IntoView {
         Kind::Info => (lucide::INFO, "text-muted max-md:text-brand-text"),
     };
     view! {
-        <div role=if t.kind == Kind::Error { "alert" } else { "status" } on:mouseenter=move |_| hover.set(true) on:mouseleave=move |_| hover.set(false)
+        <div role=if t.kind == Kind::Error { "alert" } else { "status" } on:mouseenter=move |_| hover.set(true) on:mouseleave=move |_| hover.set(false) on:focusin=move |_| hover.set(true) on:focusout=move |_| hover.set(false)
             class="flex items-center gap-3 rounded-lg bg-surface text-white shadow-xl px-4 py-3 text-sm animate-[toast-in_.45s_var(--ease-spring)] max-md:rounded-xl max-md:bg-hover max-md:min-h-[52px] max-md:py-2 max-md:pr-2 max-md:text-[15px] max-md:leading-[1.5]">
             <Svg html=lucide(icon, &format!("size-4 shrink-0 max-md:size-5 {color}")) />
             <span class="flex-1">{t.message.clone()}</span>

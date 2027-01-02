@@ -201,7 +201,7 @@ body { background: var(--color-ink); color: var(--color-fg); }
 /* Fields that draw their own focus ring (.input/.textarea: 2px brand border + 3px glow; Tailwind focus:ring / focus:shadow /
    focus:border-focus; or a wrapper with focus-within:ring / focus-within:border-focus) skip the outline above. It is
    unlayered, so it beats the utilities' outline-none and adds a second ring — Safari shows it on every click. */
-:where(.input, .textarea, [class*="focus:ring"], [class*="focus:shadow"], [class*="focus:border-focus"]):focus-visible,
+:where(.input, .textarea, [class*="focus:ring"], [class*="focus:shadow"], [class*="focus:border-focus"], [class*="focus-visible:outline-none"]):focus-visible,
 :where([class*="focus-within:ring"], [class*="focus-within:border-focus"]) :where(input, textarea, select, [contenteditable]):focus-visible { outline: none; }
 @media (prefers-reduced-motion: reduce) {
   /* Reduce motion: no animated transitions; the live pulse stops (Doc / Accessibility · 2.3.3) */
@@ -313,3 +313,32 @@ table[class*="border-separate"] > tbody > tr { background-color: transparent; }
 :is(.sec-body .overflow-x-auto, .card.p-6 > table, .card.p-6 .overflow-x-auto) > table :is(th, td):last-child { padding-right: var(--row-x); }
 .sec-body:has(> table) > table :is(th, td):first-child { padding-left: 1.25rem; }
 .sec-body:has(> table) > table :is(th, td):last-child { padding-right: 1.25rem; }
+
+/* === Global rules (audit batch 8, 2 Jan 2027) === */
+/* Minimal motion: nothing slides, springs, pulses or fades in. Colour changes on hover stay. */
+*, *::before, *::after { animation: none !important; }
+/* A part that is still loading draws nothing, not an empty card. */
+.card:has(> [role="status"][aria-busy="true"]):not(:has(> :not([role="status"][aria-busy="true"]))) { background: transparent; box-shadow: none; }
+/* One clear button in search fields: ours, not the browser's. */
+input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
+/* Placeholders are dimmer than typed text, so an example never reads as a value. */
+:where(input, textarea)::placeholder { color: #8f8f8f !important; }
+/* Touch screens: every control is at least 44px to tap (WCAG 2.5.5); segments grow; icon buttons, switches, checks and
+   swatches get an invisible 44px hit area; actions that only appear on hover are always shown. */
+@media (pointer: coarse) {
+  :where(.btn, .btn-primary, .btn-secondary, .btn-danger, .btn-ghost, .btn-tonal, .btn-outline, .btn-sm, .input, select.input) { min-height: 44px; }
+  :where(.seg) { height: auto; min-height: 44px; }
+  :where(.seg-item) { min-height: 40px; padding-inline: 14px; }
+  :where(input[type="text"], input[type="search"], input[type="email"], input[type="number"], input[type="date"], input:not([type]), select) { min-height: 44px; }
+  [class*="group-hover:opacity-100"] { opacity: 1 !important; }
+  [class*="group-hover:w-11"] { width: 2.75rem !important; margin-left: 0 !important; }
+  .btn-danger + .btn-danger, .btn-danger + .btn-secondary, .btn-secondary + .btn-danger { margin-left: 12px; }
+}
+@layer base {
+  @media (pointer: coarse) {
+    :where(button[aria-label], a[aria-label], [role="switch"], [role="checkbox"], [role="radio"]) { position: relative; }
+    :where(button[aria-label], a[aria-label], [role="switch"], [role="checkbox"], [role="radio"])::after {
+      content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%);
+    }
+  }
+}

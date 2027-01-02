@@ -279,7 +279,7 @@ fn Editor(d: Value, reload: Callback<()>, open_send: bool) -> impl IntoView {
             }.into_any()
         } else {
             let ty = match kind.as_str() { "date" => "date", "email" => "email", _ => "text" };
-            let placeholder = match kind.as_str() { "daterange" => "1 – 30 Nov 2026", "person" => "Name", _ => "" };
+            let placeholder = match kind.as_str() { "daterange" => "e.g. 1 – 30 Nov 2026", "person" => "Name", _ => "" };
             let im = matches!(kind.as_str(), "number" | "currency").then_some("decimal");
             view! { <input id=html_id class="input" disabled=ro aria-required=req.to_string() maxlength="200" type=ty inputmode=im placeholder=placeholder prop:value=value on:input=move |e| set(event_target_value(&e)) /> }.into_any()
         };
