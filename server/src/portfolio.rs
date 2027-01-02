@@ -41,21 +41,28 @@ async fn rows(state: &Shared, admin: bool, now: NaiveDateTime) -> Result<(Vec<Ro
            where b."archivedAt" is null and b."parentBoardId" is null order by b."createdAt" asc"#,
     ).fetch_all(db).await?;
     let ids: Vec<String> = boards.iter().map(|b| b.0.clone()).collect();
+    // A project's tasks live on its live sub-boards too: every board maps to its top-level project.
+    let subs: Vec<(String, String)> = sqlx::query_as(
+        r#"select id, "parentBoardId" from "Board" where "archivedAt" is null and "parentBoardId" = any($1)"#,
+    ).bind(&ids).fetch_all(db).await?;
+    let mut root_of: HashMap<String, String> = ids.iter().map(|i| (i.clone(), i.clone())).collect();
+    for (sub, parent) in subs { root_of.insert(sub, parent); }
+    let all_ids: Vec<String> = root_of.keys().cloned().collect();
     let lastcol: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
         r#"select distinct on ("boardId") "boardId", id from "Column" where "boardId" = any($1) order by "boardId", position desc"#,
-    ).bind(&ids).fetch_all(db).await?.into_iter().collect();
+    ).bind(&all_ids).fetch_all(db).await?.into_iter().collect();
     type T = (String, String, Option<String>, Option<NaiveDateTime>, Option<NaiveDateTime>, NaiveDateTime, String);
     let tasks: Vec<T> = sqlx::query_as(
         r#"select id, "boardId", "columnId", "dueDate", "startDate", "createdAt", title from "Task" where "boardId" = any($1) and "archivedAt" is null"#,
-    ).bind(&ids).fetch_all(db).await?;
+    ).bind(&all_ids).fetch_all(db).await?;
     let miles: Vec<(String, String, NaiveDateTime)> = sqlx::query_as(
         r#"select "boardId", title, date from "Milestone" where "boardId" = any($1) order by date asc"#,
-    ).bind(&ids).fetch_all(db).await?;
+    ).bind(&all_ids).fetch_all(db).await?;
     let task_ids: Vec<String> = tasks.iter().map(|t| t.0.clone()).collect();
     let entries: Vec<(String, String, NaiveDateTime, Option<NaiveDateTime>, i32)> = sqlx::query_as(
         r#"select "taskId", "userId", "startedAt", "endedAt", "durationSec" from "TimeEntry" where "taskId" = any($1)"#,
     ).bind(&task_ids).fetch_all(db).await?;
-    let board_of: HashMap<&str, &str> = tasks.iter().map(|t| (t.0.as_str(), t.1.as_str())).collect();
+    let board_of: HashMap<&str, &str> = tasks.iter().filter_map(|t| root_of.get(&t.1).map(|r| (t.0.as_str(), r.as_str()))).collect();
     let mut sec_b: HashMap<String, f64> = HashMap::new();
     let mut sec_bu: HashMap<String, HashMap<String, f64>> = HashMap::new();
     for (tid, uid, st, en, dur) in &entries {
@@ -74,17 +81,18 @@ async fn rows(state: &Shared, admin: bool, now: NaiveDateTime) -> Result<(Vec<Ro
 
     let mut out = vec![];
     for (id, name, color, client, budget, created, owner, owner_color) in boards {
-        let done_col = lastcol.get(&id);
-        let bt: Vec<&T> = tasks.iter().filter(|t| t.1 == id).collect();
+        let bt: Vec<&T> = tasks.iter().filter(|t| root_of.get(&t.1) == Some(&id)).collect();
         let total = bt.len() as i64;
-        let is_done = |t: &&T| done_col.is_some() && t.2.as_ref() == done_col;
+        // Done = in the last column of the board the task is on.
+        let is_done = |t: &&T| lastcol.get(&t.1).is_some_and(|c| t.2.as_ref() == Some(c));
         let done = bt.iter().filter(|t| is_done(t)).count() as i64;
         let progress = if total > 0 { done as f64 / total as f64 } else { 0.0 };
         let used_h = sec_b.get(&id).copied().unwrap_or(0.0) / H;
         let overdue = bt.iter().filter(|t| !is_done(t) && t.3.is_some_and(|d| d < today)).count();
         let start = bt.iter().map(|t| t.4.unwrap_or(t.5)).fold(created, |a, b| a.min(b));
-        let bm: Vec<&(String, String, NaiveDateTime)> = miles.iter().filter(|m| m.0 == id).collect();
-        let end = bt.iter().filter_map(|t| t.3).chain(bm.iter().map(|m| m.2)).max();
+        let bm: Vec<&(String, String, NaiveDateTime)> = miles.iter().filter(|m| root_of.get(&m.0) == Some(&id)).collect();
+        // Never an end before the start (a due date set before the first task's start).
+        let end = bt.iter().filter_map(|t| t.3).chain(bm.iter().map(|m| m.2)).max().map(|e| e.max(start));
         let elapsed = match end {
             Some(e) if e > start => (((now - start).num_milliseconds() as f64) / ((e - start).num_milliseconds() as f64)).clamp(0.0, 1.0),
             _ => 0.0,

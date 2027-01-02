@@ -10,7 +10,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-const PERIOD_CAPACITY_SEC: i64 = 80 * 3600;
 const BREAK_WINDOW_SEC: i64 = 3600;
 
 fn hhmm(d: NaiveDateTime) -> String { Local.from_utc_datetime(&d).format("%H:%M").to_string() }
@@ -91,6 +90,7 @@ pub async fn team(State(state): State<Shared>, me: Me, Query(q): Query<TeamQuery
     let midnight = local_midnight(today);
     let today_sec = work_seconds(&state, &ids, midnight, local_midnight(today + Duration::days(1)), now).await?;
     let period_sec = work_seconds(&state, &ids, local_midnight(p), local_midnight(p + Duration::days(14)), now).await?;
+    let goal_h = crate::shared::time_rules(&state.db).await.weekly_goal_h;
     let leave_sec = leave_seconds_by_user(&state, &ids, p, p + Duration::days(14)).await?;
     let away = on_leave(&state, &ids, today).await?;
 
@@ -134,8 +134,8 @@ pub async fn team(State(state): State<Shared>, me: Me, Query(q): Query<TeamQuery
             "since": if status == "working" { since.map(iso) } else { None },
             "task": run.and_then(|r| r.2.clone().map(|tid| json!({ "id": tid, "title": r.3, "boardId": r.4, "boardName": r.5 }))),
             "todaySec": today_s, "periodSec": period_s,
-            "periodLine": format!("{} / {}", hm(period_s), hm((PERIOD_CAPACITY_SEC - leave_s).max(0))),
-            "leaveLine": (leave_s > 0).then(|| format!("{} d leave", (leave_s as f64 / 3600.0 / 8.0 * 10.0).round() / 10.0)),
+            "periodLine": format!("{} of {}", hm(period_s), hm(crate::shared::period_capacity(p, goal_h, leave_s))),
+            "leaveLine": (leave_s > 0).then(|| format!("{} d leave", (leave_s as f64 / (goal_h / 5.0 * 3600.0).max(1.0) * 10.0).round() / 10.0)),
             "leaveTitle": (leave_s > 0).then(|| format!("Capacity lowered by {} h of approved time off", (leave_s as f64 / 3600.0).round())),
             "manager": manager,
         }));

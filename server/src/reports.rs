@@ -392,11 +392,16 @@ pub async fn report(State(state): State<Shared>, me: Me, Query(q): Query<RepQuer
     let rows = &base.rows;
     let days = (to - from).num_days();
     let weeks = (days as f64 / 7.0).max(1.0);
-    let total_sec: i64 = rows.iter().map(|r| r.sec).sum();
+    // Time off is shown beside worked time, never counted as worked.
+    let leave_sec: i64 = rows.iter().filter(|r| r.e.source == "LEAVE").map(|r| r.sec).sum();
+    let total_sec: i64 = rows.iter().filter(|r| r.e.source != "LEAVE").map(|r| r.sec).sum();
     let billable_sec: i64 = rows.iter().filter(|r| r.e.billable && r.e.source != "LEAVE").map(|r| r.sec).sum();
     let value: i64 = rows.iter().map(|r| r.value.unwrap_or(0)).sum();
     let cost: i64 = rows.iter().map(|r| r.cost.unwrap_or(0)).sum();
-    let capacity = base.users.len() as f64 * rules.weekly_goal_h * H * weeks;
+    // Working days in the range (no weekends or bank holidays) x daily hours x people, less their time off.
+    let work_days = (0..days).filter(|i| crate::leave::is_working_day(from + Duration::days(*i))).count() as f64;
+    let capacity = (base.users.len() as f64 * rules.weekly_goal_h / 5.0 * H * work_days - leave_sec as f64).max(0.0);
+    let _ = weeks;
     let margin_pct = (money && value != 0).then(|| ((value - cost) as f64 / value as f64 * 100.0).round() as i64);
     let is_period = cfg.range == "this-period" || cfg.range == "last-period";
 
@@ -427,7 +432,8 @@ pub async fn report(State(state): State<Shared>, me: Me, Query(q): Query<RepQuer
         }
         let mut kpis = vec![json!({
             "title": "Logged", "value": hm(total_sec),
-            "caption": format!("{}% of {} h capacity", pct_of(total_sec as f64, capacity), (capacity / H).round() as i64),
+            "caption": format!("{}% of {} h capacity{}", pct_of(total_sec as f64, capacity), (capacity / H).round() as i64,
+                if leave_sec > 0 { format!(" · Leave {}", hm(leave_sec)) } else { String::new() }),
         })];
         if money {
             let delta = margin_pct.zip(prev_margin).map(|(a, b)| a - b);
@@ -453,21 +459,29 @@ pub async fn report(State(state): State<Shared>, me: Me, Query(q): Query<RepQuer
         let day_list: Vec<NaiveDate> = (0..days).map(|i| from + Duration::days(i)).collect();
         let shown: Vec<NaiveDate> = match wk { None => day_list.clone(), Some(w) => day_list.iter().skip(((w - 1) * 7) as usize).take(7).copied().collect() };
         let mut cell: HashMap<(String, NaiveDate), i64> = HashMap::new();
-        for r in rows { *cell.entry((r.e.user_id.clone(), local_date(r.e.started_at))).or_insert(0) += r.sec; }
+        let mut off: HashMap<(String, NaiveDate), i64> = HashMap::new();
+        for r in rows {
+            let m = if r.e.source == "LEAVE" { &mut off } else { &mut cell };
+            *m.entry((r.e.user_id.clone(), local_date(r.e.started_at))).or_insert(0) += r.sec;
+        }
         let daily_goal = rules.weekly_goal_h / 5.0 * H;
-        let target = rules.weekly_goal_h * H * shown.len() as f64 / 7.0;
         let heat_people: Vec<Value> = base.users.iter().map(|(id, name)| {
-            let cells: Vec<i64> = shown.iter().map(|d| cell.get(&(id.clone(), *d)).copied().unwrap_or(0)).collect();
+            // Under a minute (a timer stopped straight away) counts as no work.
+            let cells: Vec<i64> = shown.iter().map(|d| cell.get(&(id.clone(), *d)).copied().unwrap_or(0)).map(|x| if x < 60 { 0 } else { x }).collect();
+            let leave: Vec<i64> = shown.iter().map(|d| off.get(&(id.clone(), *d)).copied().unwrap_or(0)).collect();
             let total: i64 = cells.iter().sum();
+            // Target: working days shown that this person wasn't on leave.
+            let target = shown.iter().zip(&leave).filter(|(d, l)| crate::leave::is_working_day(**d) && **l == 0).count() as f64 * daily_goal;
             let diff = total as f64 - target;
-            let (status, cls) = if diff.abs() < 1800.0 { ("On target".to_string(), "text-brand-text") }
+            let (status, cls) = if target == 0.0 && total == 0 && leave.iter().any(|l| *l > 0) { ("On leave".to_string(), "text-muted") }
+                else if diff.abs() < 1800.0 { ("On target".to_string(), "text-brand-text") }
                 else if diff > 0.0 { (format!("Over by {}", hm(diff.round() as i64)), "text-warning") }
                 else { (format!("Under by {}", hm((-diff).round() as i64)), "text-muted") };
             json!({
                 "id": id, "name": name, "total": hm(total), "status": status, "statusCls": cls,
-                "cells": cells.iter().map(|&s| json!({
-                    "text": if s > 0 { hm(s) } else { "—".into() },
-                    "cls": if s == 0 { "bg-surface-2 text-faint" } else if s > 9 * 3600 { "bg-warning text-ink" } else if (s as f64) < daily_goal * 0.75 { "bg-brand/55 text-white" } else { "bg-brand text-white" },
+                "cells": cells.iter().zip(&leave).map(|(&s, &l)| json!({
+                    "text": if s > 0 { hm(s) } else if l > 0 { "Leave".into() } else { "—".into() },
+                    "cls": if s == 0 && l > 0 { "bg-violet-500/30 text-fg" } else if s == 0 { "bg-surface-2 text-faint" } else if s > 9 * 3600 { "bg-warning text-ink" } else if (s as f64) < daily_goal * 0.75 { "bg-brand/55 text-white" } else { "bg-brand text-white" },
                 })).collect::<Vec<_>>(),
             })
         }).collect();

@@ -196,7 +196,7 @@ fn sheet_body(d: Sheet, x: Extra, ui: Ui, rows: Rows, people: RwSignal<Vec<Perso
                          else { d.checks.iter().take(5).map(|c| check_row(false, c.text.clone())).collect_view().into_any() }}
                     </ul>
                     {(!d.checks.is_empty()).then(|| view! {
-                        <a href=d.review_link.clone() class="self-start min-h-11 px-5 rounded-full bg-surface-2 flex items-center text-[13px] font-semibold">"Review gaps"</a>
+                        <a href=d.review_link.clone() class="self-start min-h-11 px-5 rounded-full bg-surface-2 flex items-center text-[13px] font-semibold">{d.review_label.clone().unwrap_or_else(|| "Review gaps".into())}</a>
                     })}
                 </section>
             })}
@@ -451,9 +451,13 @@ fn SubmitSheet(s: TsSubmit, period: String, ui: Ui, close: Callback<()>) -> impl
         ("Billable".into(), hm(s.billable_sec)),
         (format!("Week 1 · {w1}"), hm(s.week1_sec)),
         (format!("Week 2 · {w2}"), hm(s.week2_sec)),
-        ("Gaps".into(), match s.gaps.first() {
-            Some(g) => format!("{} · {}", s.gaps.len(), g.rsplit_once(" (").map(|x| x.0).unwrap_or(g)),
-            None => "None".into(),
+        ("Gaps".into(), {
+            let empty = match s.empty_days { 0 => None, 1 => Some("1 day without time".to_string()), n => Some(format!("{n} days without time")) };
+            match (s.gaps.first(), empty) {
+                (Some(g), e) => format!("{} · {}{}", s.gaps.len(), g.rsplit_once(" (").map(|x| x.0).unwrap_or(g), e.map(|e| format!(" · {e}")).unwrap_or_default()),
+                (None, Some(e)) => e,
+                (None, None) => "None".into(),
+            }
         }),
     ];
     if !s.under.is_empty() {

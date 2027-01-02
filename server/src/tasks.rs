@@ -966,6 +966,6 @@ pub struct Stop {
 pub async fn stop_timer(State(state): State<Shared>, me: Me, body: axum::body::Bytes) -> ApiResult<Value> {
     let body: Stop = serde_json::from_slice(&body).unwrap_or_default();
     let at = body.stopped_at.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok()).map(|d| d.naive_utc());
-    shared::stop_running(&state.db, &me.id, at).await?;
-    Ok(Json(json!({ "ok": true })))
+    let saved = shared::stop_running(&state.db, &me.id, at).await?;
+    Ok(Json(json!({ "ok": if saved { "Timer stopped" } else { "Timer under a minute was not saved" }, "saved": saved })))
 }

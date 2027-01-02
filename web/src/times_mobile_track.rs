@@ -257,7 +257,7 @@ fn Hero(d: Track, ui: Ui) -> impl IntoView {
     let chip = |tone: &str| format!("inline-flex items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-xs leading-[1.5] whitespace-nowrap {}", match tone {
         "green" => "text-delivered", "amber" => "text-warning", "red" => "text-delayed", _ => "text-muted",
     });
-    let stop = move |_| ui.act("/api/timer/stop".into(), json!({}), Some("Timer stopped".into()), timer_changed);
+    let stop = move |_| ui.act("/api/timer/stop".into(), json!({}), None, timer_changed);
     view! {
         <section aria-label="Now tracking" class="w-full rounded-2xl bg-brand-subtle border border-selected p-4 flex flex-col gap-2.5">
             <p class="text-[13px] leading-[1.3] font-semibold text-brand-text">"Now tracking"</p>

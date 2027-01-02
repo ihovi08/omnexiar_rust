@@ -392,6 +392,7 @@ fn summary(r: &Reports, ctx: Ctx) -> impl IntoView {
                     <li class="flex items-center gap-1.5"><span class="size-3 rounded-[3px] bg-brand/55"></span>"Fewer hours"</li>
                     <li class="flex items-center gap-1.5"><span class="size-3 rounded-[3px] bg-brand"></span>"Up to 9 h"</li>
                     <li class="flex items-center gap-1.5"><span class="size-3 rounded-[3px] bg-warning"></span>"Over 9 h in a day"</li>
+                    <li class="flex items-center gap-1.5"><span class="size-3 rounded-[3px] bg-violet-500/30"></span>"Leave"</li>
                 </ul>
                 {(!heat.links.is_empty()).then(|| view! {
                     <nav aria-label="Weeks" class="seg">

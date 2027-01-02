@@ -47,8 +47,8 @@ pub async fn planning(State(state): State<Shared>, me: Me, Query(q): Query<PlanQ
     let from = starts[0];
     let horizon = starts[PLAN]; // exclusive
     let bucket_of = |d: NaiveDate| (0..PLAN).find(|&i| d >= starts[i] && d < starts[i + 1]);
+    // Working days (no weekends or bank holidays) x daily hours, for weeks and months alike.
     let base_cap: Vec<f64> = (0..PLAN).map(|i| {
-        if !months { return WEEK_H; }
         let mut n = 0.0;
         let mut d = starts[i];
         while d < starts[i + 1] { if is_working_day(d) { n += 1.0; } d += Duration::days(1); }
@@ -104,7 +104,7 @@ pub async fn planning(State(state): State<Shared>, me: Me, Query(q): Query<PlanQ
         let due = local_date(*due);
         let mut d = start.map(local_date).unwrap_or(today).max(today);
         let mut days = vec![];
-        while d <= due && days.len() < 400 { if d.weekday().num_days_from_monday() < 5 { days.push(d); } d += Duration::days(1); }
+        while d <= due && days.len() < 400 { if is_working_day(d) { days.push(d); } d += Duration::days(1); }
         if days.is_empty() { add(uid, Some(board), Some(0), remaining); continue; } // overdue or weekend-only → current bucket
         let n = days.len() as f64;
         for d in days { add(uid, Some(board), bucket_of(d), remaining / n); }
@@ -191,7 +191,7 @@ pub async fn planning(State(state): State<Shared>, me: Me, Query(q): Query<PlanQ
 
     Ok(Json(json!({
         "months": months, "mine": mine, "admin": admin, "manager": manager, "unit": unit,
-        "capacityLine": if months { "Booked hours vs working hours a month".to_string() } else { format!("Booked hours vs {} h a week", WEEK_H as i64) },
+        "capacityLine": if months { "Booked hours vs working hours a month".to_string() } else { "Booked hours vs working hours a week (bank holidays off)".to_string() },
         "buckets": (0..PLAN).map(|i| json!({
             "name": if months { starts[i].format("%b").to_string() } else { format!("W{}", iso_week(starts[i])) },
             "sub": if months { starts[i].format("%Y").to_string() } else { starts[i].format("%-d %b").to_string() },

@@ -167,8 +167,8 @@ pub fn TimerButton(
                 api::post::<Value, _>(&format!("/api/tasks/{task_id}/timer/start"), &json!({})).await
             };
             match r {
-                Ok(_) => {
-                    if running { t.success("Timer stopped") } else { t.info("Timer started") }
+                Ok(v) => {
+                    if running { t.success(v["ok"].as_str().unwrap_or("Timer stopped").to_string()) } else { t.info("Timer started") }
                 }
                 Err(e) if e.signed_out() => {}
                 Err(e) => t.error(e.error),

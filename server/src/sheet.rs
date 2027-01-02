@@ -3,7 +3,7 @@
 //! Week grid, pay-period view, submit / reopen, manual entries and the CSV export.
 use crate::boards::{access, load_board, Access, VISIBLE};
 use crate::shared::{assert_week_editable, audit, local_date, local_midnight, notify, period_start, round_seconds, time_rules, week_start, Notify, TimeRules};
-use crate::times::{combine_status, entries_between, iso, label, parse_day, require_module, reviewable_ids, ymd, EntryRow};
+use crate::times::{assert_task_view, combine_status, entries_between, label, parse_day, require_module, reviewable_ids, ymd, EntryRow};
 use crate::{auth::Me, util, ApiError, ApiResult, Shared};
 use axum::{
     body::Bytes,
@@ -17,7 +17,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 const WEEK_TARGET_SEC: i64 = 40 * 3600;
-const PERIOD_CAPACITY_SEC: i64 = 80 * 3600;
 
 fn body(b: &Bytes) -> Value { serde_json::from_slice(b).unwrap_or(Value::Null) }
 /// An instant in the server's local time, date-fns style ("EEE d MMM" → "%a %-d %b").
@@ -27,7 +26,8 @@ fn hm(sec: i64) -> String {
     let m = (sec.abs() as f64 / 60.0).round() as i64;
     format!("{}{}:{:02}", if sec < 0 { "-" } else { "" }, m / 60, m % 60)
 }
-fn weekend(d: NaiveDate) -> bool { d.weekday().num_days_from_monday() >= 5 }
+/// Weekends and bank holidays: no time is expected.
+fn weekend(d: NaiveDate) -> bool { !crate::leave::is_working_day(d) }
 /// "23–29 Nov" (short) or "23 – 29 Nov".
 fn week_range(a: NaiveDate, short: bool) -> String {
     let b = a + Duration::days(6);
@@ -257,7 +257,10 @@ pub async fn sheet(State(state): State<Shared>, me: Me, Query(q): Query<SheetQue
     );
     let mut week_sec = [0i64; 2];
     let mut period_billable = 0i64;
-    for e in &period_entries {
+    // Worked time only; time off is shown beside it and lowers capacity.
+    let period_leave: i64 = period_entries.iter().filter(|e| e.source == "LEAVE").map(|e| e.sec(now)).sum();
+    let capacity = crate::shared::period_capacity(p, rules.weekly_goal_h, period_leave);
+    for e in period_entries.iter().filter(|e| e.source != "LEAVE") {
         let sec = e.sec(now);
         week_sec[if local_date(e.started_at) >= p + Duration::days(7) { 1 } else { 0 }] += sec;
         if e.billable { period_billable += sec; }
@@ -276,7 +279,7 @@ pub async fn sheet(State(state): State<Shared>, me: Me, Query(q): Query<SheetQue
 
     // Submit dialog: gaps and days under the daily target across the period, and days still to come.
     let day_target = (rules.weekly_goal_h / 5.0 * 3600.0) as i64;
-    let (mut s_gaps, mut s_under, mut s_future) = (vec![], vec![], None::<String>);
+    let (mut s_gaps, mut s_under, mut s_future, mut s_empty) = (vec![], vec![], None::<String>, 0i64);
     for i in 0..14 {
         let day = p + Duration::days(i);
         if day > today {
@@ -289,6 +292,7 @@ pub async fn sheet(State(state): State<Shared>, me: Me, Query(q): Query<SheetQue
             s_gaps.push(format!("{} – {} ({} min)", lf(f, "%a %-d %b %H:%M"), lf(t, "%H:%M"), (sec as f64 / 60.0).round()));
         }
         let sec: i64 = on_day.iter().map(|e| e.sec(now)).sum();
+        if day < today && !weekend(day) && on_day.is_empty() { s_empty += 1; }
         if day < today && !weekend(day) && sec < day_target {
             s_under.push(format!("{} {}", day.format("%a %-d"), hm(sec)));
         }
@@ -307,7 +311,9 @@ pub async fn sheet(State(state): State<Shared>, me: Me, Query(q): Query<SheetQue
         let empty: Vec<NaiveDate> = (0..7).map(|i| wk + Duration::days(i)).filter(|d| *d < today && !weekend(*d) && !ts.entries.iter().any(|e| local_date(e.started_at) == *d)).collect();
         if !empty.is_empty() {
             let names: Vec<String> = empty.iter().map(|d| d.format("%a %-d").to_string()).collect();
-            checks.push(json!({ "icon": "calendar", "text": format!("{} {} no time", names.join(", "), if empty.len() == 1 { "has" } else { "have" }) }));
+            // First in the list, so "Review" opens the first day with nothing logged.
+            checks.insert(0, json!({ "icon": "calendar", "text": format!("{} {} no time", names.join(", "), if empty.len() == 1 { "has" } else { "have" }),
+                "href": format!("/timesheet?tab=track&day={}", ymd(empty[0])), "label": format!("Open {}", empty[0].format("%a %-d")) }));
         }
         let long = ts.entries.iter().filter(|e| e.source != "LEAVE" && e.duration_sec as i64 > rules.flag_after_h * 3600).count();
         if long > 0 {
@@ -316,6 +322,7 @@ pub async fn sheet(State(state): State<Shared>, me: Me, Query(q): Query<SheetQue
     }
     let in_this_week = today >= wk && today < wk + Duration::days(7);
     let review_link = checks.iter().find_map(|c| c["href"].as_str().map(str::to_string)).unwrap_or_else(|| format!("/timesheet?tab=track&day={}", ymd(if in_this_week { today } else { wk })));
+    let review_label = checks.iter().find(|c| c["href"].is_string()).and_then(|c| c["label"].as_str().map(str::to_string));
     let mut list: Vec<&EntryRow> = ts.entries.iter().collect();
     list.reverse();
     let (week1, week2) = match &other {
@@ -359,20 +366,20 @@ pub async fn sheet(State(state): State<Shared>, me: Me, Query(q): Query<SheetQue
             "cells": [
                 [format!("Week 1 · {}", week_range(p, true)), hm(week_sec[0])],
                 [format!("Week 2 · {}", week_range(p + Duration::days(7), true)), hm(week_sec[1])],
-                ["Total".to_string(), format!("{} of {}", hm(period_sec), hm(PERIOD_CAPACITY_SEC))],
+                ["Total".to_string(), crate::shared::period_line(period_sec, capacity, period_leave, rules.weekly_goal_h)],
                 ["Overtime".to_string(), hm(overtime)],
                 ["Billable".to_string(), format!("{} · non-billable {}", hm(period_billable), hm(period_sec - period_billable))],
             ],
         },
         "submit": {
             "label": format!("{} – {}", p.format("%-d %b"), p_end.format("%-d %b")), "closes": p_end.format("%a %-d %b").to_string(),
-            "week1Sec": week_sec[0], "week2Sec": week_sec[1], "capacitySec": PERIOD_CAPACITY_SEC, "billableSec": period_billable,
-            "gaps": s_gaps, "under": s_under, "future": s_future,
+            "week1Sec": week_sec[0], "week2Sec": week_sec[1], "capacitySec": capacity, "leaveSec": period_leave, "billableSec": period_billable,
+            "gaps": s_gaps, "under": s_under, "future": s_future, "emptyDays": s_empty,
             "disabled": period_sec == 0 && period_status == "DRAFT",
             "selfApprove": me.role == "ADMIN",
         },
         "checks": checks,
-        "reviewLink": review_link,
+        "reviewLink": review_link, "reviewLabel": review_label,
         "canReopen": manager && (!is_mine || me.role == "ADMIN") && ts.sheet_id.is_some() && ts.status != "DRAFT",
         "csv": format!("/api/timesheet/export?period={}{}", ymd(p), if is_mine { String::new() } else { format!("&user={view_id}") }),
         "entries": list.iter().map(|e| json!({
@@ -401,7 +408,18 @@ async fn assert_required(state: &Shared, rules: &TimeRules, task_id: &str, note:
     Ok(())
 }
 
-/// addManualEntry: a typed duration on a day (starts 09:00), rounded per Settings → Time tracking.
+/// Where a typed duration goes on a day: after that day's last entry, or 09:00 on an empty day, so typed
+/// entries sit one after another instead of all on top of each other. Kept inside the day.
+async fn typed_start(state: &Shared, user: &str, day: NaiveDate, sec: i64, skip: &[String]) -> Result<NaiveDateTime, ApiError> {
+    let (from, to) = (local_midnight(day), local_midnight(day + Duration::days(1)));
+    let last: Option<NaiveDateTime> = sqlx::query_scalar(
+        r#"select max(coalesce("endedAt", "startedAt")) from "TimeEntry" where "userId" = $1 and "startedAt" >= $2 and "startedAt" < $3 and source <> 'LEAVE' and not (id = any($4))"#,
+    ).bind(user).bind(from).bind(to).bind(skip).fetch_one(&state.db).await?;
+    let start = last.unwrap_or(from + Duration::hours(9)).max(from);
+    Ok(if start + Duration::seconds(sec) > to { (to - Duration::seconds(sec)).max(from) } else { start })
+}
+
+/// addManualEntry: a typed duration on a day (after the day's last entry), rounded per Settings → Time tracking.
 pub async fn add_manual(State(state): State<Shared>, me: Me, b: Bytes) -> ApiResult<Value> {
     let v = body(&b);
     let task_id = v["taskId"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| ApiError::bad("Choose a task"))?;
@@ -412,12 +430,11 @@ pub async fn add_manual(State(state): State<Shared>, me: Me, b: Bytes) -> ApiRes
     if note.is_some_and(|n| n.chars().count() > 500) { return Err(ApiError::bad("Invalid input")); }
     let day = parse_day(v["date"].as_str()).ok_or_else(|| ApiError::bad("Invalid date"))?;
     assert_week_editable(&state.db, &me.id, local_midnight(day), Some(&me.role)).await?;
-    let started = local_midnight(day) + Duration::hours(9);
+    assert_task_view(&state, &me, task_id).await?;
     let rules = time_rules(&state.db).await;
     assert_required(&state, &rules, task_id, note).await?;
-    let (exists,): (bool,) = sqlx::query_as(r#"select exists(select 1 from "Task" where id = $1)"#).bind(task_id).fetch_one(&state.db).await?;
-    if !exists { return Err(ApiError::bad("Task not found")); }
     let sec = round_seconds((hours * 3600.0).round() as i64, &rules);
+    let started = typed_start(&state, &me.id, day, sec, &[]).await?;
     sqlx::query(r#"insert into "TimeEntry" (id, "userId", "taskId", "startedAt", "endedAt", "durationSec", note, source, billable) values ($1, $2, $3, $4, $5, $6, $7, 'MANUAL', $8)"#)
         .bind(util::new_id()).bind(&me.id).bind(task_id).bind(started).bind(started + Duration::seconds(sec)).bind(sec as i32).bind(note).bind(rules.billable_default)
         .execute(&state.db).await?;
@@ -473,11 +490,12 @@ pub async fn day_total(State(state): State<Shared>, me: Me, b: Bytes) -> ApiResu
         return Err(ApiError::bad(format!("Timer entries already add up to {}h {}m that day. Delete them in the list below to go lower.", timer / 3600, ((timer % 3600) as f64 / 60.0).round())));
     }
     let manual: Vec<&E> = entries.iter().filter(|e| e.3 == "MANUAL").collect();
-    let mut tx = state.db.begin().await?;
-    sqlx::query(r#"delete from "TimeEntry" where id = any($1)"#).bind(manual.iter().map(|e| e.0.clone()).collect::<Vec<_>>()).execute(&mut *tx).await?;
+    let manual_ids: Vec<String> = manual.iter().map(|e| e.0.clone()).collect();
     let extra = seconds - timer;
+    let started = typed_start(&state, &me.id, day, extra.max(0), &manual_ids).await?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query(r#"delete from "TimeEntry" where id = any($1)"#).bind(&manual_ids).execute(&mut *tx).await?;
     if extra > 0 {
-        let started = local_midnight(day) + Duration::hours(9);
         sqlx::query(r#"insert into "TimeEntry" (id, "userId", "taskId", "startedAt", "endedAt", "durationSec", note, source, billable) values ($1, $2, $3, $4, $5, $6, $7, 'MANUAL', $8)"#)
             .bind(util::new_id()).bind(&me.id).bind(task_id).bind(started).bind(started + Duration::seconds(extra)).bind(extra as i32)
             .bind(manual.first().and_then(|e| e.4.clone())).bind(manual.first().map(|e| e.5).unwrap_or(true))
@@ -617,11 +635,12 @@ pub async fn export(State(state): State<Shared>, me: Me, Query(q): Query<ExportQ
            from "TimeEntry" e join "User" u on u.id = e."userId" left join "Task" t on t.id = e."taskId" left join "Board" b on b.id = t."boardId"
            where e."userId" = any($1) and e."startedAt" >= $2 and e."startedAt" < $3 and e."endedAt" is not null order by e."userId", e."startedAt""#,
     ).bind(&ids).bind(from).bind(to).fetch_all(&state.db).await?;
-    let mut lines = vec![["Date", "Employee", "Email", "Board", "Task", "Start", "End", "Hours", "Billable", "Source", "Note"].map(cell).join(",")];
+    // Dates and times in the workspace's local time, the same days every screen shows.
+    let mut lines = vec![["Date", "Employee", "Email", "Board", "Task", "Start", "End", "Duration", "Hours", "Billable", "Source", "Note"].map(cell).join(",")];
     for r in rows {
         let cells = [
-            r.0.format("%Y-%m-%d").to_string(), r.6, r.7, r.9.unwrap_or_default(), r.8.unwrap_or_default(),
-            iso(r.0), r.1.map(iso).unwrap_or_default(), format!("{:.2}", r.2 as f64 / 3600.0),
+            local_date(r.0).format("%Y-%m-%d").to_string(), r.6, r.7, r.9.unwrap_or_default(), r.8.unwrap_or_default(),
+            lf(r.0, "%H:%M"), r.1.map(|e| lf(e, "%H:%M")).unwrap_or_default(), format!("{}:{:02}", r.2 / 3600, (r.2 % 3600) / 60), format!("{:.2}", r.2 as f64 / 3600.0),
             if r.3 { "yes".into() } else { "no".into() }, r.4, r.5.unwrap_or_default(),
         ];
         lines.push(cells.iter().map(|c| cell(c)).collect::<Vec<_>>().join(","));

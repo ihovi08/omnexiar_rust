@@ -302,7 +302,7 @@ pub fn CommandPalette() -> impl IntoView {
             close();
             spawn_local(async move {
                 match api::post::<Value, _>("/api/timer/stop", &json!({})).await {
-                    Ok(_) => { toasts.success("Timer stopped"); ctx.try_update(|c| c.timer_running = false); }
+                    Ok(v) => { toasts.success(v["ok"].as_str().unwrap_or("Timer stopped").to_string()); ctx.try_update(|c| c.timer_running = false); }
                     Err(e) => toasts.error(e.error),
                 }
             });

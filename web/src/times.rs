@@ -66,6 +66,8 @@ struct Gap {
 struct Day {
     iso: String,
     sec: i64,
+    #[serde(default)]
+    holiday: Option<String>,
 }
 #[derive(Clone, Deserialize)]
 struct Checklist {
@@ -112,6 +114,8 @@ struct PeriodStats {
     sec: i64,
     goal_sec: i64,
     end: String,
+    #[serde(default)]
+    line: Option<String>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -482,11 +486,37 @@ fn TrackTab(day: Memo<Option<String>>) -> impl IntoView {
     }
 }
 
+/// Calendar lanes: entries that overlap sit side by side. Each gets its lane and the lane count of its group.
+fn lanes(mut es: Vec<Entry>) -> Vec<(Entry, usize, usize)> {
+    es.sort_by(|a, b| a.start.cmp(&b.start));
+    let span = |e: &Entry| { let s = min_of_day(&e.start) as i64; (s, s + (e.sec / 60).max(22)) };
+    let mut out: Vec<(Entry, usize, usize)> = vec![];
+    let mut group: Vec<(usize, i64)> = vec![]; // (index in out, end) of the current overlapping group
+    let mut ends: Vec<i64> = vec![];           // end minute per lane in that group
+    for e in es {
+        let (st, en) = span(&e);
+        if group.iter().all(|g| g.1 <= st) {
+            let n = ends.len().max(1);
+            for g in &group { out[g.0].2 = n; }
+            group.clear();
+            ends.clear();
+        }
+        let lane = ends.iter().position(|x| *x <= st).unwrap_or(ends.len());
+        if lane == ends.len() { ends.push(en) } else { ends[lane] = en }
+        group.push((out.len(), en));
+        out.push((e, lane, 1));
+    }
+    let n = ends.len().max(1);
+    for g in &group { out[g.0].2 = n; }
+    out
+}
+
 fn track_body(d: Track, ui: Ui) -> impl IntoView {
     let locked = d.locked();
     let period_label = d.period_label();
     let day_sec = d.days.iter().find(|x| x.iso == d.day).map(|x| x.sec).unwrap_or(0);
-    let goal = d.today_stats.goal_sec.max(1);
+    // A normal workday's goal (today's is 0 on a bank holiday or weekend).
+    let goal = (d.period_stats.goal_sec / 10).max(1);
 
     // Entries and gaps, newest first.
     enum Item {
@@ -520,13 +550,15 @@ fn track_body(d: Track, ui: Ui) -> impl IntoView {
                         let bar = if on || x.iso == d.today { "bg-brand" } else { "bg-muted" };
                         let pct = ((x.sec as f64 / goal as f64) * 100.0).min(100.0);
                         let (name, num, sec) = (day_name(&x.iso), day_num(&x.iso), x.sec);
+                        let holiday = x.holiday.clone();
+                        let off = holiday.is_some() && sec == 0;
                         view! {
-                            <a href=track_href(&x.iso) aria-current=on.then_some("date")
+                            <a href=track_href(&x.iso) aria-current=on.then_some("date") title=holiday.clone()
                                 class=if on { "min-w-[84px] rounded-xl px-3 py-3 flex flex-col gap-2.5 border bg-brand-subtle border-[#35557A]" } else { "min-w-[84px] rounded-xl px-3 py-3 flex flex-col gap-2.5 border bg-surface border-line hover:bg-surface-2" }>
                                 <span class="flex items-baseline gap-1.5 text-xs">
                                     <span class=if on { "text-brand-text" } else { "text-muted" }>{name}</span>
                                     <span class=if on { "text-sm font-semibold text-brand-text" } else { "text-sm font-semibold" }>{num}</span>
-                                    <span class="ml-auto text-xs text-muted tabular-nums">{if sec > 0 { view! { <span>{hm(sec)}</span> }.into_any() } else { view! { <span class="text-faint">"—"</span> }.into_any() }}</span>
+                                    <span class="ml-auto text-xs text-muted tabular-nums">{if sec > 0 { view! { <span>{hm(sec)}</span> }.into_any() } else if off { view! { <span class="text-faint">"Holiday"</span> }.into_any() } else { view! { <span class="text-faint">"—"</span> }.into_any() }}</span>
                                 </span>
                                 <span aria-hidden="true" class="h-1 rounded-full bg-track overflow-hidden">
                                     <span class=format!("block h-full rounded-full {bar}") style=format!("width:{pct}%")></span>
@@ -704,7 +736,7 @@ fn Hero(d: Track, ui: Ui) -> impl IntoView {
                         <button class="h-control px-4 rounded-full bg-ink text-brand-text text-xs font-medium hover:bg-surface" disabled=move || ui.pending.get()
                             on:click=move |_| ui.picker.set(Some(Picker::Start))>"Switch task"</button>
                         <button class="btn-primary btn-sm" disabled=move || ui.pending.get()
-                            on:click=move |_| ui.act("/api/timer/stop".into(), json!({}), Some("Timer stopped".into()), || {})>"Stop"</button>
+                            on:click=move |_| ui.act("/api/timer/stop".into(), json!({}), None, || {})>"Stop"</button>
                     </div>
                 </div>
             </div>
@@ -733,7 +765,7 @@ fn today_card(d: &Track) -> impl IntoView {
         <section aria-labelledby="today-title" class="card p-6 flex flex-col gap-4">
             <div class="flex items-baseline justify-between">
                 <h2 id="today-title" class="text-base leading-[1.4] font-semibold">"Today"</h2>
-                <p class="text-sm font-medium tabular-nums">{format!("{} of {}", hm(s.sec), hm(s.goal_sec))}</p>
+                <p class="text-sm font-medium tabular-nums">{if s.goal_sec > 0 { format!("{} of {}", hm(s.sec), hm(s.goal_sec)) } else { format!("{} · day off", hm(s.sec)) }}</p>
             </div>
             <div aria-hidden="true" class="h-2 rounded-full bg-track overflow-hidden flex gap-0.5">
                 {s.boards.iter().map(|b| view! { <span class="h-full" style=format!("width:{}%;background:{}", b.sec as f64 / total * 100.0, b.color)></span> }).collect_view()}
@@ -750,7 +782,7 @@ fn today_card(d: &Track) -> impl IntoView {
             </ul>
             <p class="mt-auto pt-2 flex justify-between gap-3 text-xs">
                 <span class="text-muted">"Pay period"</span>
-                <span class="text-right">{format!("{} of {} · submit {end}", hm(d.period_stats.sec), hm(d.period_stats.goal_sec))}</span>
+                <span class="text-right">{format!("{} · submit {end}", d.period_stats.line.clone().unwrap_or_else(|| format!("{} of {}", hm(d.period_stats.sec), hm(d.period_stats.goal_sec))))}</span>
             </p>
         </section>
     }
@@ -1447,8 +1479,9 @@ fn cal_body(c: Cal, day_mode: bool, day_q: Option<String>, ui: Ui, pick: RwSigna
                                         pick.set(Some(Pick { day: du.clone(), span: Span { from, to }, task: None }));
                                     }>
                                     {hours.iter().enumerate().map(|(i, _)| view! { <span aria-hidden="true" class="pointer-events-none absolute inset-x-0 border-t border-line/60" style=format!("top:{}px", i as f64 * HOUR)></span> }).collect_view()}
-                                    {day_entries.into_iter().map(|e| {
+                                    {lanes(day_entries).into_iter().map(|(e, lane, n)| {
                                         let top = top_of(min_of_day(&e.start));
+                                        let (left, width) = (lane as f64 / n as f64 * 100.0, 100.0 / n as f64);
                                         let h = (e.sec as f64 / 3600.0 * HOUR - 2.0).max(22.0);
                                         let running = e.end.is_none();
                                         let leave = e.source == "LEAVE";
@@ -1460,8 +1493,8 @@ fn cal_body(c: Cal, day_mode: bool, day_q: Option<String>, ui: Ui, pick: RwSigna
                                         let e2 = e.clone();
                                         view! {
                                             <button type="button" disabled=!editable on:click=move |_| ui.drawer.set(Some(vec![e2.clone()])) aria-label=aria
-                                                class=if running { "absolute inset-x-1 rounded-lg px-2 py-1 text-left overflow-hidden flex flex-col border-t-2 disabled:cursor-default bg-brand-subtle outline outline-1 outline-[#35557A]" } else { "absolute inset-x-1 rounded-lg px-2 py-1 text-left overflow-hidden flex flex-col border-t-2 disabled:cursor-default bg-surface-2 hover:bg-hover" }
-                                                style=format!("top:{top}px;height:{h}px;border-top-color:{color}")>
+                                                class=if running { "absolute rounded-lg px-2 py-1 text-left overflow-hidden flex flex-col border-t-2 disabled:cursor-default bg-brand-subtle outline outline-1 outline-[#35557A]" } else { "absolute rounded-lg px-2 py-1 text-left overflow-hidden flex flex-col border-t-2 disabled:cursor-default bg-surface-2 hover:bg-hover" }
+                                                style=format!("top:{top}px;height:{h}px;left:calc({left}% + 4px);width:calc({width}% - 8px);border-top-color:{color}")>
                                                 <span class="text-xs leading-[1.35] font-medium line-clamp-2">{title}</span>
                                                 {(h > 40.0).then(|| view! { <span class=if running { "text-xs text-brand-text" } else { "text-xs text-muted" }>{meta}</span> })}
                                             </button>
@@ -1588,6 +1621,8 @@ struct TsSubmit {
     gaps: Vec<String>,
     under: Vec<String>,
     future: Option<String>,
+    #[serde(default)]
+    empty_days: i64,
     disabled: bool,
     self_approve: bool,
 }
@@ -1657,6 +1692,8 @@ struct Sheet {
     submit: TsSubmit,
     checks: Vec<TsCheck>,
     review_link: String,
+    #[serde(default)]
+    review_label: Option<String>,
     can_reopen: bool,
     csv: String,
     entries: Vec<TsEntry>,
@@ -1850,7 +1887,7 @@ fn sheet_body(d: Sheet, ui: Ui, g: GridUi) -> impl IntoView {
                         view! { <span class="flex items-center gap-2 text-xs text-muted"><Svg html=icon(ic, "size-4 text-warning shrink-0") />{c.text.clone()}</span> }
                     }).collect_view()}
                     {(n_checks > 4).then(|| view! { <span class="text-xs text-muted">{format!("+{} more", n_checks - 4)}</span> })}
-                    <A href=d.review_link.clone() attr:class="ml-auto btn-secondary btn-sm">"Review gaps"</A>
+                    <A href=d.review_link.clone() attr:class="ml-auto btn-secondary btn-sm">{d.review_label.clone().unwrap_or_else(|| "Review gaps".into())}</A>
                 </section>
             })}
             {(!d.is_mine).then(|| view! { <p class="text-sm text-muted">"Viewing "<b class="text-fg">{d.view_user.name.clone()}</b>"’s timesheet."</p> })}

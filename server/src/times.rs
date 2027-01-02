@@ -8,7 +8,7 @@ use axum::{
     extract::{Query, State},
     Json,
 };
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -126,7 +126,9 @@ pub(crate) fn find_gaps(entries: &[&EntryRow], now: NaiveDateTime) -> (Vec<Value
         let d = (start - prev_end).num_seconds();
         if (GAP_MIN_SEC..=GAP_MAX_SEC).contains(&d) {
             gaps.push(json!({ "from": iso(prev_end), "to": iso(start), "sec": d }));
-        } else if (prev_end - start).num_seconds() > 60 {
+        } else if (prev_end - start).num_seconds() > 60
+            // Time off and typed durations have no real clock times, so they never "overlap".
+            && w[0].source != "LEAVE" && w[1].source != "LEAVE" && !(w[0].source == "MANUAL" && w[1].source == "MANUAL") {
             overlaps += 1;
         }
     }
@@ -210,7 +212,7 @@ pub async fn track(State(state): State<Shared>, me: Me, Query(q): Query<DayQuery
     let days: Vec<Value> = (0..7).map(|i| {
         let d = wk + Duration::days(i);
         let sec: i64 = week.iter().filter(|e| local_date(e.started_at) == d).map(|e| e.sec(now)).sum();
-        json!({ "iso": ymd(d), "sec": sec })
+        json!({ "iso": ymd(d), "sec": sec, "holiday": crate::leave::bank_holiday(d) })
     }).collect();
     let day_rows: Vec<&EntryRow> = week.iter().filter(|e| local_date(e.started_at) == day).collect();
     let (gaps, overlaps) = find_gaps(&day_rows.iter().copied().filter(|e| e.source != "LEAVE").collect::<Vec<_>>(), now);
@@ -233,13 +235,14 @@ pub async fn track(State(state): State<Shared>, me: Me, Query(q): Query<DayQuery
     let today_sec: i64 = by_board.iter().map(|b| b.3).sum();
     let (today_gaps, _) = find_gaps(&todays.iter().filter(|e| e.source != "LEAVE").collect::<Vec<_>>(), now);
     let (_, today_overlaps) = find_gaps(&todays.iter().collect::<Vec<_>>(), now);
-    let period_sec: i64 = period_entries.iter().map(|e| e.sec(now)).sum();
+    let period_sec: i64 = period_entries.iter().filter(|e| e.source != "LEAVE").map(|e| e.sec(now)).sum();
+    let period_leave: i64 = period_entries.iter().filter(|e| e.source == "LEAVE").map(|e| e.sec(now)).sum();
 
     // Before you submit: past workdays of this pay period with no time, long entries, missing notes.
     let mut empty_days = vec![];
     let mut d = cur;
     while d < today {
-        if d.weekday().num_days_from_monday() < 5 && !period_entries.iter().any(|e| local_date(e.started_at) == d) {
+        if crate::leave::is_working_day(d) && !period_entries.iter().any(|e| local_date(e.started_at) == d) {
             empty_days.push(ymd(d));
         }
         d += Duration::days(1);
@@ -302,14 +305,17 @@ pub async fn track(State(state): State<Shared>, me: Me, Query(q): Query<DayQuery
     pj["status"] = json!(combine_status(&statuses));
     let mut cur_pj = period_json(cur);
     cur_pj["sec"] = json!(period_sec);
-    cur_pj["goalSec"] = json!((rules.weekly_goal_h * 2.0 * 3600.0) as i64);
+    let cap = crate::shared::period_capacity(cur, rules.weekly_goal_h, period_leave);
+    cur_pj["goalSec"] = json!(cap);
+    cur_pj["leaveSec"] = json!(period_leave);
+    cur_pj["line"] = json!(crate::shared::period_line(period_sec, cap, period_leave, rules.weekly_goal_h));
 
     Ok(Json(json!({
         "day": ymd(day), "today": ymd(today), "weekStart": ymd(wk), "days": days,
         "entries": day_entries, "gaps": gaps, "overlaps": overlaps,
         "running": running,
         "todayStats": {
-            "sec": today_sec, "goalSec": (rules.weekly_goal_h / 5.0 * 3600.0) as i64,
+            "sec": today_sec, "goalSec": if crate::leave::is_working_day(today) { (rules.weekly_goal_h / 5.0 * 3600.0) as i64 } else { 0 },
             "boards": by_board.iter().map(|b| json!({ "name": b.1, "color": b.2, "sec": b.3 })).collect::<Vec<_>>(),
             "gaps": today_gaps,
         },
@@ -358,7 +364,10 @@ async fn not_logged_yet(state: &Shared, me: &Me, from: NaiveDateTime, to: NaiveD
         let f = first.2.and_utc().timestamp();
         let from = f - f.rem_euclid(step);
         let end = last.2.and_utc().timestamp().max(from + 1800);
-        let to = (end + step - 1) / step * step;
+        // Never a span that runs past now (rounded down to 5 minutes), and nothing under 5 minutes.
+        let n = now.and_utc().timestamp();
+        let to = ((end + step - 1) / step * step).min(n - n.rem_euclid(step));
+        if to - from < step { continue; }
         let from_dt = DateTime::from_timestamp(from, 0).unwrap_or_default().naive_utc();
         let mut to_dt = DateTime::from_timestamp(to, 0).unwrap_or_default().naive_utc();
         if local_date(to_dt) != local_date(from_dt) {
@@ -423,7 +432,7 @@ async fn task_board(state: &Shared, task_id: &str) -> Result<crate::boards::Boar
     let (bid,) = row.ok_or_else(|| ApiError::bad("Task not found"))?;
     crate::boards::load_board(state, &bid).await?.ok_or_else(|| ApiError::bad("Task not found"))
 }
-async fn assert_task_view(state: &Shared, me: &Me, task_id: &str) -> Result<(), ApiError> {
+pub(crate) async fn assert_task_view(state: &Shared, me: &Me, task_id: &str) -> Result<(), ApiError> {
     let b = task_board(state, task_id).await?;
     if crate::boards::access(state, me, &b).await? == crate::boards::Access::None {
         return Err(ApiError::bad("Task not found"));
@@ -477,8 +486,7 @@ pub async fn update_entry(State(state): State<Shared>, me: Me, axum::extract::Pa
     assert_week_editable(&state.db, &me.id, started, Some(&me.role)).await?;
     let mut tx = state.db.begin().await?;
     if let Some(t) = v["taskId"].as_str().filter(|t| Some(*t) != task.as_deref()) {
-        let (exists,): (bool,) = sqlx::query_as(r#"select exists(select 1 from "Task" where id = $1)"#).bind(t).fetch_one(&mut *tx).await?;
-        if !exists { return Err(ApiError::bad("Task not found")); }
+        assert_task_view(&state, &me, t).await?;
         sqlx::query(r#"update "TimeEntry" set "taskId" = $2 where id = $1"#).bind(&id).bind(t).execute(&mut *tx).await?;
     }
     if v.get("note").is_some() {
@@ -524,8 +532,8 @@ pub async fn bulk(State(state): State<Shared>, me: Me, b: Bytes) -> ApiResult<Va
         }
         "move" => {
             let t = v["taskId"].as_str().unwrap_or("");
-            let (exists,): (bool,) = sqlx::query_as(r#"select exists(select 1 from "Task" where id = $1)"#).bind(t).fetch_one(&state.db).await?;
-            if !exists { return Err(ApiError::bad("Choose a task")); }
+            if t.is_empty() { return Err(ApiError::bad("Choose a task")); }
+            assert_task_view(&state, &me, t).await?;
             sqlx::query(r#"update "TimeEntry" set "taskId" = $3 where id = any($1) and "userId" = $2"#).bind(&ids).bind(&me.id).bind(t).execute(&state.db).await?;
             "Moved to task".into()
         }

@@ -526,6 +526,7 @@ pub(crate) fn stop_timer(at: Option<String>, elapsed: i64, toasts: ui::Toasts) {
     spawn_local(async move {
         let body = match at { Some(a) => json!({ "stoppedAt": a }), None => json!({}) };
         match api::post::<Value, _>("/api/timer/stop", &body).await {
+            Ok(v) if v["saved"] == false => toasts.info("Timer under a minute was not saved"),
             Ok(_) => toasts.success(format!("Stopped · {} logged", ui::fmt_duration(elapsed, false))),
             Err(e) if e.signed_out() => {}
             Err(e) => toasts.error(e.error),

@@ -232,7 +232,8 @@ pub async fn assert_week_editable(db: &sqlx::PgPool, user_id: &str, at: NaiveDat
 }
 
 /// Stop the person's running timer (if any). With "split at midnight", one entry per day.
-pub async fn stop_running(db: &sqlx::PgPool, user_id: &str, at: Option<NaiveDateTime>) -> Result<(), ApiError> {
+/// Stops my running timer. Returns false when it ran under a minute: that entry is discarded, not saved as 0:00.
+pub async fn stop_running(db: &sqlx::PgPool, user_id: &str, at: Option<NaiveDateTime>) -> Result<bool, ApiError> {
     type Running = (String, NaiveDateTime, Option<String>, Option<String>, bool, String);
     let run: Option<Running> = sqlx::query_as(
         r#"select id, "startedAt", "taskId", note, billable, source from "TimeEntry" where "userId" = $1 and "endedAt" is null limit 1"#,
@@ -240,9 +241,13 @@ pub async fn stop_running(db: &sqlx::PgPool, user_id: &str, at: Option<NaiveDate
     .bind(user_id)
     .fetch_optional(db)
     .await?;
-    let Some((id, started, task, note, billable, source)) = run else { return Ok(()) };
+    let Some((id, started, task, note, billable, source)) = run else { return Ok(true) };
     let now = util::now();
     let ended = at.filter(|a| *a > started && *a <= now).unwrap_or(now);
+    if (ended - started).num_seconds() < 60 {
+        sqlx::query(r#"delete from "TimeEntry" where id = $1"#).bind(&id).execute(db).await?;
+        return Ok(false);
+    }
     let midnight = local_midnight(local_date(started) + Duration::days(1));
     if ended > midnight && time_rules(db).await.split_at_midnight {
         sqlx::query(r#"update "TimeEntry" set "endedAt" = $2, "durationSec" = $3 where id = $1"#)
@@ -278,7 +283,7 @@ pub async fn stop_running(db: &sqlx::PgPool, user_id: &str, at: Option<NaiveDate
             }
             from = next;
         }
-        return Ok(());
+        return Ok(true);
     }
     sqlx::query(r#"update "TimeEntry" set "endedAt" = $2, "durationSec" = $3 where id = $1"#)
         .bind(&id)
@@ -286,7 +291,7 @@ pub async fn stop_running(db: &sqlx::PgPool, user_id: &str, at: Option<NaiveDate
         .bind((ended - started).num_seconds().max(0) as i32)
         .execute(db)
         .await?;
-    Ok(())
+    Ok(true)
 }
 
 // ---------- security audit log (src/lib/audit-core.ts) ----------
@@ -335,4 +340,19 @@ pub async fn audit(db: &sqlx::PgPool, action: &str, category: &str, actor: Optio
     if let Err(e) = r {
         eprintln!("[audit] failed to record {action}: {e}");
     }
+}
+
+/// Pay-period capacity, the same on Track, Timesheet and Team: working days (no weekends or bank holidays) in the
+/// 14 days from `start`, times the daily goal, minus approved time off.
+pub fn period_capacity(start: NaiveDate, weekly_goal_h: f64, leave_sec: i64) -> i64 {
+    let days = (0..14).filter(|i| crate::leave::is_working_day(start + Duration::days(*i))).count() as i64;
+    (days * (weekly_goal_h / 5.0 * 3600.0) as i64 - leave_sec).max(0)
+}
+
+/// "32:00 of 48:00 · 4 d leave": worked time against capacity, with time off beside it.
+pub fn period_line(worked: i64, capacity: i64, leave_sec: i64, weekly_goal_h: f64) -> String {
+    let h = |s: i64| format!("{}:{:02}", s / 3600, (s % 3600) / 60);
+    let day = (weekly_goal_h / 5.0 * 3600.0).max(1.0);
+    let leave = if leave_sec > 0 { format!(" · {} d leave", ((leave_sec as f64 / day) * 10.0).round() / 10.0) } else { String::new() };
+    format!("{} of {}{leave}", h(worked), h(capacity))
 }
