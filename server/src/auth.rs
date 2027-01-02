@@ -336,7 +336,7 @@ pub async fn login(State(state): State<Shared>, jar: CookieJar, Json(body): Json
         .execute(&state.db)
         .await;
     let jar = jar.add(session_cookie(&state, make_token(&state.secret, &uid, version, false), SESSION_DAYS));
-    (jar, Json(json!({ "ok": true, "home": if role == "CLIENT" { "/dashboard" } else { "/projects" } }))).into_response()
+    (jar, Json(json!({ "ok": true, "home": "/dashboard" }))).into_response()
 }
 
 // ---------- second step: the code from the authenticator app, or a recovery code ----------
@@ -425,7 +425,7 @@ pub async fn login_mfa(State(state): State<Shared>, jar: CookieJar, headers: axu
     type U = (String, String, String, bool, i32, Option<NaiveDateTime>, Option<String>, Option<i32>);
     let user: Option<U> = sqlx::query_as(r#"select id, name, role, active, "sessionVersion", "totpEnabledAt", "totpSecretEnc", "totpLastStep" from "User" where id = $1"#)
         .bind(&uid).fetch_optional(&state.db).await.ok().flatten();
-    let Some((uid, name, role, active, ver, enabled, secret_enc, last_step)) = user else { return expired(jar) };
+    let Some((uid, name, _role, active, ver, enabled, secret_enc, last_step)) = user else { return expired(jar) };
     if !active || ver != version || enabled.is_none() { return expired(jar); }
     let keys = mfa_keys();
     if keys.is_empty() {
@@ -465,7 +465,7 @@ pub async fn login_mfa(State(state): State<Shared>, jar: CookieJar, headers: axu
     }
     let gone = Cookie::build((MFA_COOKIE, "")).path("/").max_age(time::Duration::seconds(0)).build();
     let jar = jar.add(gone).add(session_cookie(&state, make_token(&state.secret, &uid, ver, true), SESSION_DAYS));
-    (jar, Json(json!({ "ok": true, "home": if role == "CLIENT" { "/dashboard" } else { "/projects" } }))).into_response()
+    (jar, Json(json!({ "ok": true, "home": "/dashboard" }))).into_response()
 }
 
 pub async fn logout(State(state): State<Shared>, jar: CookieJar) -> impl IntoResponse {

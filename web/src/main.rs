@@ -71,6 +71,7 @@ mod e2ee_ui;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use crate::ui::focus_now;
 use leptos_router::components::{Outlet, ParentRoute, Redirect, Route, Router, Routes, A};
 use leptos_router::hooks::{use_location, use_navigate};
 use leptos_router::path;
@@ -91,7 +92,7 @@ fn App() -> impl IntoView {
     view! {
         <ui::ToastStack />
         <Router>
-            <Routes fallback=|| view! { <Shell><NotPorted /></Shell> }>
+            <Routes fallback=|| view! { <Shell><NotFound /></Shell> }>
                 <Route path=path!("/") view=|| view! { <Redirect path="/dashboard" /> } />
                 <Route path=path!("/dashboard/reports") view=overview::ReportsRedirect />
                 <Route path=path!("/portal") view=portal::PortalRedirect />
@@ -263,7 +264,8 @@ const NAV: [(&str, &str, &str); 8] = [
 /// navOrder() (lib/nav.ts): members get no Finance or People; a contractor's Finance is their own invoices and
 /// expenses; Finance (the company's) is for owners and Finance; People for owners, managers and Finance.
 fn nav_for(m: Option<&Me>) -> Vec<(&'static str, &'static str, &'static str)> {
-    let Some(m) = m else { return NAV.to_vec() };
+    // Until the account is known the menu stays empty, so no one sees items that then vanish.
+    let Some(m) = m else { return vec![] };
     if m.role == "CLIENT" { return portal::CLIENT_NAV.to_vec(); }
     let people = matches!(m.role.as_str(), "ADMIN" | "MANAGER" | "FINANCE");
     NAV.iter().filter_map(|&(label, href, icon)| match href {
@@ -441,15 +443,11 @@ fn Shell(children: Children) -> impl IntoView {
     }
 }
 
+/// Any address the app doesn't know: the shared "This page doesn't exist" page.
 #[component]
-fn NotPorted() -> impl IntoView {
-    view! {
-        <div class="page">
-            <h1 class="h1">"Not in the Rust build yet"</h1>
-            <p class="text-sm leading-[1.5] text-muted mt-1">"This screen still runs on the current app. Projects, boards and tasks are ready here."</p>
-            <div class="mt-6"><A href="/projects" attr:class="btn-primary">"Go to Projects"</A></div>
-        </div>
-    }
+fn NotFound() -> impl IntoView {
+    document().set_title("Page not found");
+    crate::chat_parts::not_found()
 }
 
 #[component]
@@ -480,22 +478,27 @@ fn Login() -> impl IntoView {
                     recovery.set(false);
                     mfa.set(true);
                 }
-                Ok(v) => navigate(v["home"].as_str().unwrap_or("/projects"), Default::default()),
+                Ok(v) => navigate(&api::login_next().unwrap_or_else(|| v["home"].as_str().unwrap_or("/dashboard").to_string()), Default::default()),
                 Err(e) => {
                     password.set(String::new());
                     error.set(Some(e));
+                    // Back to the cleared password field, so the next try can be typed straight away.
+                    request_animation_frame(|| if let Some(el) = document().get_element_by_id("password") {
+                        if let Some(h) = wasm_bindgen::JsCast::dyn_ref::<web_sys::HtmlElement>(&el) { let _ = h.focus(); }
+                    });
                 }
             }
             busy.set(false);
         });
     };
+    let show_pw = RwSignal::new(false);
     let verify = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         busy.set(true);
         let navigate = nav.get_value();
         spawn_local(async move {
             match api::post::<Value, _>("/api/auth/login/mfa", &json!({ "code": code.get_untracked() })).await {
-                Ok(v) => navigate(v["home"].as_str().unwrap_or("/projects"), Default::default()),
+                Ok(v) => navigate(&api::login_next().unwrap_or_else(|| v["home"].as_str().unwrap_or("/dashboard").to_string()), Default::default()),
                 Err(e) if e.restart => {
                     mfa.set(false);
                     error.set(Some(api::ApiErr { title: Some(e.error.clone()), ..e }));
@@ -586,15 +589,19 @@ fn Login() -> impl IntoView {
                         })}
                         <div>
                             <label class="label" for="email">"Work email"</label>
-                            <input class="input" id="email" type="email" required autocomplete="email" name="email"
+                            <input class="input" id="email" type="email" required autocomplete="email" name="email" use:focus_now
                                 prop:value=email on:input=move |e| email.set(event_target_value(&e)) />
                         </div>
                         <div class="relative">
                             <label class="block mb-1.5 text-xs font-medium text-muted" for="password">"Password"</label>
-                            <input class=move || if wrong() { "input !border-delayed" } else { "input " } id="password" type="password" required
+                            <div class="relative"><input class=move || if wrong() { "input !border-delayed pr-12" } else { "input pr-12" } id="password" type=move || if show_pw.get() { "text" } else { "password" } required
                                 autocomplete="current-password" name="password" disabled=locked
                                 aria-invalid=move || wrong().then_some("true") aria-describedby=move || error.get().map(|_| "login-error")
                                 prop:value=password on:input=move |e| password.set(event_target_value(&e)) />
+                            <button type="button" class="absolute right-1 inset-y-0 min-w-11 px-2 text-xs leading-[1.3] font-medium text-muted hover:text-fg"
+                                aria-controls="password" aria-pressed=move || show_pw.get().to_string() on:click=move |_| show_pw.update(|v| *v = !*v)>
+                                {move || if show_pw.get() { "Hide" } else { "Show" }}
+                            </button></div>
                             <a class="absolute right-0 -top-3 py-3 text-xs leading-[1.3] font-medium text-brand-text hover:underline" href="/forgot-password">"Forgot password?"</a>
                         </div>
                         {move || if locked() {

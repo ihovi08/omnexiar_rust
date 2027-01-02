@@ -78,12 +78,31 @@ pub async fn set_email(State(state): State<Shared>, me: ClientMe, Json(b): Json<
 /// The web app comes here on any 401, and staff APIs also answer 401 to a signed-in client user (and portal APIs to
 /// staff), e.g. while a client's staff-only page redirects to their Overview. A session that still belongs to a usable
 /// account is kept and opens the Overview instead of signing the person out.
-pub async fn expired(State(state): State<Shared>, headers: axum::http::HeaderMap, jar: CookieJar) -> Response {
+/// `?next=` (a path in this app) is kept, so sign-in returns to the page that was being opened.
+pub async fn expired(State(state): State<Shared>, headers: axum::http::HeaderMap, jar: CookieJar,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
     if auth::me_from(&headers, &state).await.is_ok() || auth::client_from(&headers, &state).await.is_ok() {
         return (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, "/dashboard"), (header::CACHE_CONTROL, "no-store")]).into_response();
     }
     let jar = auth::clear_mfa_ticket(auth::clear_session(&state, jar));
-    (StatusCode::TEMPORARY_REDIRECT, jar, [(header::LOCATION, "/login"), (header::CACHE_CONTROL, "no-store")]).into_response()
+    let login = match q.get("next").filter(|n| safe_next(n)) {
+        Some(n) => format!("/login?next={}", percent_encode(n)),
+        None => "/login".to_string(),
+    };
+    (StatusCode::TEMPORARY_REDIRECT, jar, [(header::LOCATION, login), (header::CACHE_CONTROL, "no-store".to_string())]).into_response()
+}
+
+/// A same-app path: starts with one "/", no scheme or host, not sign-in or the API itself.
+pub(crate) fn safe_next(n: &str) -> bool {
+    n.starts_with('/') && !n.starts_with("//") && !n.contains('\\') && !n.contains("://") && n.len() <= 512
+        && !n.starts_with("/login") && !n.starts_with("/api/") && !n.chars().any(|c| c.is_control())
+}
+
+fn percent_encode(s: &str) -> String {
+    s.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect()
 }
 
 /// GET /api/auth/login/mfa — is a code-step ticket waiting (the /login/2fa page sends people back to /login if not).

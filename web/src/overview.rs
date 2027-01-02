@@ -350,7 +350,7 @@ fn up_next(items: Vec<Value>, reload: Callback<()>) -> impl IntoView {
     view! {
         <Card title="Up next" sub="Your open tasks by due date" link=("/projects", "Projects") class="h-full">
             <ul class="space-y-4">
-                {items.is_empty().then(|| view! { <li class="text-sm text-muted">"No open tasks with a due date."</li> })}
+                {items.is_empty().then(|| view! { <li class="text-sm text-muted">"No open tasks assigned to you."</li> })}
                 {items.into_iter().map(|t| { let (title, sub) = (s(&t, "title"), format!("{} · {}", s(&t, "boardName"), s(&t, "columnName"))); view! {
                     <li class="flex items-center gap-3">
                         <TimerButton task_id=s(&t, "id") running=t["running"].as_bool().unwrap_or(false) changed=reload row=true />
@@ -511,6 +511,7 @@ fn member_view(o: Value, reload: Callback<()>) -> AnyView {
                             <div class="space-y-1"><p class="text-muted flex items-center gap-1.5"><span class=format!("size-2 rounded-full {OFF}")></span>"Non-billable"</p><p class="font-medium">{s(&lp, "nonLine")}</p></div>
                         </div>
                         <p class="text-xs leading-[1.5] text-faint mt-4">{s(&lp, "note")}</p>
+                        {lp["href"].as_str().map(|h| view! { <A href=h.to_string() attr:class="inline-block mt-2 text-xs font-medium text-brand-text hover:underline underline-offset-4">"Open timesheet"</A> })}
                     </Card>
                 </div>
             </Section>
@@ -549,11 +550,12 @@ pub fn Overview() -> impl IntoView {
     document().set_title("Overview");
     // Collapsed sections stay collapsed across the 30-second refresh.
     provide_context(Collapsed(RwSignal::new(vec![])));
+    // A failed refresh keeps the dashboard on screen; only a failed first load shows the error, with Try again.
     move || match (data.get(), error.get()) {
-        (_, Some(e)) => view! { <div class="page"><p class="text-sm text-delayed" role="alert">{e}</p></div> }.into_any(),
+        (None, Some(e)) => view! { <div class="page">{crate::ui::load_error(e, Callback::new(move |_| { error.set(None); load(); }))}</div> }.into_any(),
         (None, None) => view! { <crate::ui::SkelPage kind="cards" /> }.into_any(),
         // Phones: Figma Mobile Screens → Today (mobile_today.rs); tablets and up: the full dashboard.
-        (Some(o), None) => view! {
+        (Some(o), _) => view! {
             <crate::mobile_today::TodayPhone o=o.clone() />
             <div class="hidden md:block">{if s(&o, "scope") == "me" { member_view(o, reload) } else { manager_view(o, reload, now) }}</div>
         }.into_any(),

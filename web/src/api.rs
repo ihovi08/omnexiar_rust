@@ -20,6 +20,24 @@ pub fn open_mfa_setup() {
     let _ = loc.replace("/settings?enforce=2fa");
 }
 
+/// Sign-in through /api/auth/expired, carrying the page being opened so sign-in can return to it.
+pub fn expired_url() -> String {
+    let loc = leptos::prelude::window().location();
+    let path = loc.pathname().unwrap_or_default();
+    if path.is_empty() || path == "/" || path.starts_with("/login") { return "/api/auth/expired".into(); }
+    let here = format!("{path}{}", loc.search().unwrap_or_default());
+    format!("/api/auth/expired?next={}", String::from(js_sys::encode_uri_component(&here)))
+}
+
+/// `?next=` on the sign-in page, when it is a path in this app (never another site).
+pub fn login_next() -> Option<String> {
+    let search = leptos::prelude::window().location().search().ok()?;
+    let params = web_sys::UrlSearchParams::new_with_str(&search).ok()?;
+    let n = params.get("next")?;
+    let ok = n.starts_with('/') && !n.starts_with("//") && !n.contains('\\') && !n.contains("://") && !n.starts_with("/login") && !n.starts_with("/api/");
+    ok.then_some(n)
+}
+
 /// An error the server explained: `title`/`detail` drive the sign-in alert, `error` is the plain message.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ApiErr {
@@ -46,7 +64,7 @@ async fn read<T: DeserializeOwned>(r: Response, redirect_on_401: bool) -> Result
     if status == 401 && redirect_on_401 {
         // Through /api/auth/expired, which clears a session cookie that no longer belongs to a usable account.
         let loc = leptos::prelude::window().location();
-        let _ = loc.set_href("/api/auth/expired");
+        let _ = loc.set_href(&expired_url());
         return Err(ApiErr::msg(SIGNED_OUT));
     }
     // A role that requires two-factor without it set up yet: only the setup screen works (requireUser in lib/auth.ts).
@@ -79,7 +97,7 @@ async fn get_value(path: &str, keep: bool) -> Result<Value, ApiErr> {
 /// loads (warm-up, prefetch) never do this: they may ask for a page this person can't open, which is not a sign-out.
 fn signed_out_check(e: ApiErr) -> ApiErr {
     if e.status == 401 {
-        let _ = leptos::prelude::window().location().set_href("/api/auth/expired");
+        let _ = leptos::prelude::window().location().set_href(&expired_url());
         return ApiErr::msg(SIGNED_OUT);
     }
     if e.status == 403 && e.error == MFA_SETUP_FIRST {

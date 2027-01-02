@@ -262,9 +262,9 @@ pub fn TwoFactorPage() -> impl IntoView {
         spawn_local(async move {
             match api::post::<Value, _>("/api/auth/login/mfa", &json!({ "code": code.get_untracked() })).await {
                 Ok(v) => {
-                    // Client accounts land on their Overview; everyone else where they were going.
+                    // Where they were going, else home (a client sent to a staff page is bounced to their Overview).
                     let home = v["home"].as_str().unwrap_or("/dashboard");
-                    let to = if home == "/dashboard" { home.to_string() } else { next.unwrap_or_else(|| home.to_string()) };
+                    let to = next.filter(|n| n.starts_with('/') && !n.starts_with("//") && !n.contains("://")).unwrap_or_else(|| home.to_string());
                     let _ = window().location().set_href(&to);
                 }
                 Err(e) if e.restart => { let _ = window().location().replace("/login"); }

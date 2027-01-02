@@ -33,6 +33,11 @@ fn plural(n: i64, one: &str, many: &str) -> String { format!("{n} {}", if n == 1
 fn n_of(n: i64, one: &str, many: &str) -> String { if n == 0 { format!("no {many} yet") } else { plural(n, one, many) } }
 fn all_of(n: i64, one: &str, many: &str) -> String { if n > 1 { format!("all {n} {many}") } else { n_of(n, one, many) } }
 fn hhmm(t: NaiveDateTime) -> String { Local.from_utc_datetime(&t).format("%H:%M").to_string() }
+/// "Last active 20:44" today, "Last active yesterday", "Last active 30 Dec" before that.
+fn seen_line(t: NaiveDateTime, today: NaiveDate) -> String {
+    let d = local_date(t);
+    if d >= today { format!("Last active {}", hhmm(t)) } else if d + Duration::days(1) == today { "Last active yesterday".into() } else { format!("Last active {}", d_mmm(d)) }
+}
 fn ceil_to(x: f64, step: f64) -> f64 { (x / step).ceil().max(1.0) * step }
 /// formatDistanceToNowStrict with "minutes" shortened to "min".
 fn distance(sec: i64) -> String {
@@ -120,6 +125,8 @@ pub async fn overview(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
     let (mut todo, mut in_progress, mut done_n, mut overdue_n, mut total) = (0i64, 0i64, 0i64, 0i64, 0i64);
     let mut my_work: [Vec<Value>; 3] = [vec![], vec![], vec![]];
     let mut my_due: [Vec<NaiveDateTime>; 3] = [vec![], vec![], vec![]];
+    // My open tasks not due this week (later, or no due date): fill Up next after the dated ones.
+    let mut my_later: Vec<(u8, Option<NaiveDateTime>, Value)> = vec![];
     let mut overdue_in_scope: Vec<(NaiveDateTime, Item)> = vec![];
     let mut due_soon: Vec<(NaiveDateTime, String, String, String, String)> = vec![]; // due, task id, title, board id, assignee
     let soon_end = local_midnight(today + Duration::days(4));
@@ -160,15 +167,21 @@ pub async fn overview(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
                     due_soon.push((d, t.id.clone(), t.title.clone(), b.id.clone(), a.clone()));
                 }
             }
-            if let (true, false, Some(d)) = (t.assignee_id.as_deref() == Some(me.id.as_str()), is_done, t.due_date) {
-                let g = if d < midnight { 0 } else if d < tomorrow { 1 } else if d < week_end { 2 } else { continue };
+            if t.assignee_id.as_deref() == Some(me.id.as_str()) && !is_done {
                 let col = bcols.iter().find(|c| c.1 == t.column_id).map(|c| c.2.clone()).unwrap_or_default();
-                let soon = (d - now).num_seconds() < 3 * 86400;
-                my_due[g].push(d);
-                my_work[g].push(json!({
+                let item = |due: String, soon: bool| json!({
                     "id": t.id, "title": t.title, "boardId": b.id, "boardName": name, "boardColor": b.color, "columnName": col,
-                    "priority": t.priority, "due": d_mmm(local_date(d)), "soon": soon, "running": my_running.as_deref() == Some(t.id.as_str()),
-                }));
+                    "priority": t.priority, "due": due, "soon": soon, "running": my_running.as_deref() == Some(t.id.as_str()),
+                });
+                match t.due_date {
+                    Some(d) if d < week_end => {
+                        let g = if d < midnight { 0 } else if d < tomorrow { 1 } else { 2 };
+                        my_due[g].push(d);
+                        my_work[g].push(item(d_mmm(local_date(d)), (d - now).num_seconds() < 3 * 86400));
+                    }
+                    Some(d) => my_later.push((0, Some(d), item(d_mmm(local_date(d)), false))),
+                    None => my_later.push((if Some(t.column_id.as_str()) == first { 2 } else { 1 }, None, item("No due date".into(), false))),
+                }
             }
         }
         let a = agg.entry(root_of(b)).or_default();
@@ -276,7 +289,7 @@ pub async fn overview(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
         } else if let Some(e) = e.filter(|e| *e >= midnight && (now - *e).num_seconds() <= BREAK_WINDOW_SEC) {
             (1, json!({ "name": name, "status": "break", "since": iso(e), "ago": distance((now - e).num_seconds()), "line": format!("Last active {}", hhmm(e)) }))
         } else {
-            (2, json!({ "name": name, "status": "offline", "line": last_active.map(|t| format!("Last active {}", hhmm(t))).unwrap_or_else(|| "Not active yet".into()) }))
+            (2, json!({ "name": name, "status": "offline", "line": last_active.map(|t| seen_line(t, today)).unwrap_or_else(|| "Not active yet".into()) }))
         }
     }).collect();
     team_now.sort_by_key(|x| x.0);
@@ -357,6 +370,10 @@ pub async fn overview(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
                 subtitle: format!("{} h submitted · waiting for {mgr}", h1(lp_logged)), href: None, action: None, primary: false }),
             "REJECTED" => attention.push(Item { kind: "sheet", icon: "clock", tone: "delayed", title: format!("Timesheet {last_range} was sent back"),
                 subtitle: format!("Fix it and submit again before payroll on {}", d_mmm(pay_date)), href: Some("/timesheet".into()), action: Some("Open"), primary: false }),
+            "DRAFT" if lp_logged > 0 => attention.push(Item { kind: "sheet", icon: "clock", tone: if pay_date < today { "delayed" } else { "brand" },
+                title: format!("Timesheet {last_range} is not submitted"),
+                subtitle: if pay_date < today { format!("{} h logged · pay day was {}", h1(lp_logged), d_mmm(pay_date)) } else { format!("{} h logged · submit it before payroll on {}", h1(lp_logged), d_mmm(pay_date)) },
+                href: Some(format!("/timesheet?tab=sheet&week={last}&view=period")), action: Some("Submit"), primary: true }),
             _ => {}
         }
         // Something to sign comes first.
@@ -398,7 +415,7 @@ pub async fn overview(State(state): State<Shared>, me: Me) -> ApiResult<Value> {
         return member(&state, &me, now, json!({
             "title": format!("{greeting}, {first}"), "sub": format!("{date_line} · your time, tasks and timesheet"),
             "attention": attention, "taskCounts": task_counts, "boardHealth": health_rows,
-            "upNext": my_work.iter().flatten().take(5).cloned().collect::<Vec<_>>(),
+            "upNext": my_work.iter().flatten().cloned().chain({ my_later.sort_by_key(|x| (x.0, x.1)); my_later.iter().map(|x| x.2.clone()) }).take(5).collect::<Vec<_>>(),
             "hoursToday": hours_today("8 h day".into()),
         }), (last, lp_logged, lp_bill, sheet_status(&me.id), manager_name, sheets.iter().filter_map(|s| s.3).max())).await;
     }
@@ -482,6 +499,7 @@ async fn member(state: &Shared, me: &Me, now: NaiveDateTime, mut out: Value,
         match status {
             "APPROVED" => format!("Approved · {paid} {}", d_mmm(pay)),
             "SUBMITTED" => format!("Submitted{} · {mgr} approves before payroll on {}", submitted.map(|s| format!(" {}", d_mmm(local_date(s)))).unwrap_or_default(), d_mmm(pay)),
+            _ if pay < today => format!("Not submitted yet · pay day was {}", d_mmm(pay)),
             _ => format!("Not submitted yet · pays {}", d_mmm(pay)),
         }
     };
@@ -502,6 +520,7 @@ async fn member(state: &Shared, me: &Me, now: NaiveDateTime, mut out: Value,
         "caption": format!("{}% of 80 h", (logged as f64 / cap * 100.0).round()), "hours": hrs(logged),
         "billFill": (bill as f64 / cap * 100.0).min(100.0), "nonFill": (non as f64 / cap * 100.0).min(100.0),
         "billLine": format!("{} h · {}%", h1(bill), share(bill)), "nonLine": format!("{} h · {}%", h1(non), share(non)), "note": note,
+        "href": (!matches!(status, "APPROVED" | "SUBMITTED")).then(|| format!("/timesheet?tab=sheet&week={last}&view=period")),
     });
     out["tasksSub"] = json!(format!("Assigned to you · {} tasks", out["taskCounts"]["total"]));
     Ok(Json(out))
